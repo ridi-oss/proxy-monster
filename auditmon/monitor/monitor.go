@@ -415,7 +415,7 @@ func (m *Monitor) signAnchor(head store.ChainHead) error {
 func (m *Monitor) FullVerify(ctx context.Context) error {
 	m.anchorVerdicts.forget()
 	m.acceptanceVerdicts.forget()
-	w, f, waived, err := m.judge(ctx, "full verify")
+	w, f, waived, err := m.judge(ctx, "full verify", true)
 	if err != nil {
 		return err
 	}
@@ -450,18 +450,17 @@ func (m *Monitor) FullVerify(ctx context.Context) error {
 }
 
 // evidence is the off-box material a from-genesis verification judges against: the signed anchors to
-// cross-check, and the signed operator acceptances to honor. complete is false when any anchor or acceptance
-// could not be verified at all (a signer or store failure, as opposed to a signature that definitively does
-// not validate) — a clean pass over incomplete evidence proves less than a clean pass over all of it.
+// cross-check, and the signed operator acceptances to honor. complete is false when an acceptance, or an
+// anchor not below the newest valid one and not named by an acceptance, could not be used — a clean pass
+// over incomplete evidence proves less than a clean pass over all of it.
 type evidence struct {
-	checks      []verify.AnchorCheck
-	accepted    []verify.Accepted
-	complete    bool
-	anchorError error
+	checks        []verify.AnchorCheck
+	accepted      []verify.Accepted
+	complete      bool
+	anchorError   error
+	invalidAnchor bool
 }
 
-// witnesses reads and signature-verifies the off-box evidence. An unsigned or badly-signed acceptance is NOT
-// honored, so writing an acceptance object is useless to anyone who cannot sign with the monitor's key.
 type anchorScope int
 
 const (
@@ -478,48 +477,11 @@ func (m *Monitor) witnesses(what string, scope anchorScope) (evidence, error) {
 	if err != nil {
 		return evidence{}, fmt.Errorf("monitor: %s: read acceptances: %w", what, err)
 	}
-	named := make(map[int64]bool, len(records))
-	for _, r := range records {
-		if _, ok, err := m.acceptanceVerify(r); err == nil && ok {
-			named[r.DivergentID] = true
-		}
-	}
 	out := evidence{complete: true}
-	for i := len(anchors) - 1; i >= 0; i-- {
-		a := anchors[i]
-		if scope == newestAndNamedAnchors && len(out.checks) > 0 && !named[a.UpToID] {
-			continue
-		}
-		head, valid, verr := m.anchorVerify(a)
-		if verr != nil {
-			// Cannot confirm this one anchor now; skip cross-checking it rather than aborting the whole pass.
-			// The row-walk still runs and the next full pass retries — but the evidence is incomplete, so a
-			// clean result from this pass must not be read as proof the trail is whole.
-			m.log.Warn("monitor: "+what+" could not verify an anchor", "err", verr, "up_to_id", a.UpToID)
-			out.complete = false
-			out.anchorError = verr
-			continue
-		}
-		if !valid {
-			// An invalid checkpoint above the newest valid one is not a harmless stray. It occupies the key where a
-			// real witness belongs, and on a versioned store it may be a forgery placed over one — so the
-			// witness it should have provided is missing from this pass. Treat the evidence as incomplete
-			// rather than quietly cross-checking against whatever older anchors remain, which is what would let
-			// a rewritten tail above them verify clean.
-			m.log.Error("monitor: ignoring a checkpoint whose signature does not validate; evidence is incomplete",
-				"up_to_id", a.UpToID)
-			out.complete = false
-			continue
-		}
-		out.checks = append(out.checks, verify.AnchorCheck{UpToID: a.UpToID, HeadHash: head})
-	}
-	slices.Reverse(out.checks)
-
+	named := make(map[int64]bool, len(records))
 	for _, r := range records {
 		a, ok, verr := m.acceptanceVerify(r)
 		if verr != nil {
-			// Fail closed: an acceptance that cannot be verified right now is not honored, so the monitor stays
-			// halted rather than resuming on evidence it could not check.
 			m.log.Warn("monitor: "+what+" could not verify an acceptance", "err", verr, "divergent_id", r.DivergentID)
 			out.complete = false
 			continue
@@ -529,18 +491,57 @@ func (m *Monitor) witnesses(what string, scope anchorScope) (evidence, error) {
 				"divergent_id", r.DivergentID, "reason", r.Reason)
 			continue
 		}
+		named[r.DivergentID] = true
 		out.accepted = append(out.accepted, a)
 	}
+	for i := len(anchors) - 1; i >= 0; i-- {
+		a := anchors[i]
+		belowNewestValid := len(out.checks) > 0 && !named[a.UpToID]
+		if scope == newestAndNamedAnchors && belowNewestValid {
+			continue
+		}
+		head, valid, verr := m.anchorVerify(a)
+		if verr != nil {
+			// Cannot confirm this one anchor now; skip cross-checking it rather than aborting the whole pass.
+			// The row-walk still runs and the next full pass retries — but the evidence is incomplete, so a
+			// clean result from this pass must not be read as proof the trail is whole.
+			m.log.Warn("monitor: "+what+" could not verify an anchor", "err", verr, "up_to_id", a.UpToID)
+			out.anchorError = verr
+			if !belowNewestValid {
+				out.complete = false
+			}
+			continue
+		}
+		if !valid {
+			// An invalid checkpoint above the newest valid one is not a harmless stray. It occupies the key where a
+			// real witness belongs, and on a versioned store it may be a forgery placed over one — so the
+			// witness it should have provided is missing from this pass. Treat the evidence as incomplete
+			// rather than quietly cross-checking against whatever older anchors remain, which is what would let
+			// a rewritten tail above them verify clean.
+			m.log.Error("monitor: ignoring a checkpoint whose signature does not validate",
+				"up_to_id", a.UpToID)
+			out.invalidAnchor = true
+			if !belowNewestValid {
+				out.complete = false
+			}
+			continue
+		}
+		out.checks = append(out.checks, verify.AnchorCheck{UpToID: a.UpToID, HeadHash: head})
+	}
+	slices.Reverse(out.checks)
 	return out, nil
 }
 
-func (m *Monitor) judge(ctx context.Context, what string) (evidence, *verify.Finding, []verify.Finding, error) {
+func (m *Monitor) judge(ctx context.Context, what string, keepFirstFinding bool) (evidence, *verify.Finding, []verify.Finding, error) {
 	w, f, waived, err := m.judgeAgainst(ctx, what, newestAndNamedAnchors)
 	if err != nil || f == nil {
 		return w, f, waived, err
 	}
 	ew, ef, ewaived, err := m.judgeAgainst(ctx, what, everyAnchor)
 	if err != nil {
+		if !keepFirstFinding {
+			return evidence{}, nil, nil, err
+		}
 		m.log.Error("monitor: "+what+" could not re-check every anchor; reporting the first finding", "err", err)
 		return w, f, waived, nil
 	}
@@ -651,7 +652,7 @@ type Diagnosis struct {
 // judged intact — the off-box witness is exactly what proves an internally-consistent rewrite — so that is
 // reported as a finding rather than letting a clean row-walk print "intact".
 func (m *Monitor) Diagnose(ctx context.Context) (Diagnosis, error) {
-	_, f, waived, err := m.judge(ctx, "diagnose")
+	_, f, waived, err := m.judge(ctx, "diagnose", false)
 	if err != nil {
 		return Diagnosis{}, err
 	}
@@ -666,7 +667,7 @@ func (m *Monitor) anchorTrustFinding(w evidence) (*verify.Finding, error) {
 	if len(w.checks) > 0 {
 		return nil, nil
 	}
-	if w.anchorError != nil {
+	if w.anchorError != nil && !w.invalidAnchor {
 		return nil, fmt.Errorf("monitor: no anchor could be verified: %w", w.anchorError)
 	}
 	anchors, err := m.objects.Anchors()

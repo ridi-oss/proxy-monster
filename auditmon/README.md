@@ -46,9 +46,11 @@ every row at or below it: one anchor is enough to catch a rewrite or a
 truncation anywhere beneath it. The full pass therefore checks that anchor, any
 invalid anchors above it, and the anchors a signed acceptance names. Only when
 it finds a divergence does it check every anchor, to report the lowest anchor
-the rewrite reaches and to honor every acceptance; if that second check fails,
-the pass reports what the first one found. An invalid object at an older anchor
-key does not keep a halt latched; one above the newest valid anchor still does.
+the rewrite reaches and to honor every acceptance. If that second check fails,
+the full pass still halts on what the first one found, while `auditmon verify`
+and `accept-break` fail with the error, so a break is never accepted at the
+wrong anchor. An invalid object at an older anchor key does not keep a halt
+latched; one above the newest valid anchor still does.
 
 Each poll reuses the signature verdicts the process already holds, so it reads
 and verifies only anchors it has not seen. The full pass asks the signer about
@@ -93,7 +95,7 @@ It names the divergent row id and the reason, and exits non-zero on a break:
 | `anchor_row_missing` | a signed anchor witnessed rows the trail no longer reaches — rows were deleted or truncated |
 | `anchor_head_mismatch` | the chain recomputes cleanly but disagrees with a signed anchor — the trail was rewritten wholesale, and the off-box signature is what proves it |
 | `missing_chain_version` | a chained row carries no `chain_version` — a pre-chain row appears after an anchored head |
-| `anchor_signature_invalid` | no signed anchor validates — with no usable witness the trail cannot be judged intact, because a rewritten chain verifies clean on its own |
+| `anchor_signature_invalid` | no signed anchor validates and at least one definitively does not — with no usable witness the trail cannot be judged intact, because a rewritten chain verifies clean on its own |
 | `anchor_verify_error` | an anchor's signature could not be checked at all (signer or store failure) — evidence is incomplete, so a halted monitor stays halted |
 
 **2. Decide whether it is an incident.** The monitor cannot tell an attack from

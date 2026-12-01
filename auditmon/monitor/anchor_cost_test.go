@@ -27,12 +27,16 @@ type countingSigner struct {
 	sign.Signer
 	verifies int
 	failWith error
+	failSigs map[string]bool
 }
 
 func (s *countingSigner) Verify(digest, sig []byte, keyID string) (bool, error) {
 	s.verifies++
 	if s.failWith != nil {
 		return false, s.failWith
+	}
+	if s.failSigs[string(sig)] {
+		return false, errors.New("kms: throttled")
 	}
 	return s.Signer.Verify(digest, sig, keyID)
 }
@@ -42,9 +46,13 @@ type checkpointGetCounter struct {
 	gets       int
 	limitLists bool
 	listBudget int
+	beforeList func()
 }
 
 func (s *checkpointGetCounter) ListObjects(prefix string) ([]worm.ObjectInfo, error) {
+	if s.beforeList != nil && strings.HasPrefix(prefix, "checkpoints/") {
+		s.beforeList()
+	}
 	if s.limitLists && strings.HasPrefix(prefix, "checkpoints/") {
 		if s.listBudget == 0 {
 			return nil, errors.New("s3: list timed out")
@@ -185,6 +193,18 @@ func (fx *costFixture) rewriteFromGenesis(t *testing.T) {
 		events[i] = decisionEvent("mallory", "hacked "+strconv.Itoa(i+1))
 	}
 	dbtest.SeedChain(t, fx.ctx, fx.pool, canon.GenesisHash(), events)
+}
+
+func (fx *costFixture) forge(t *testing.T, a worm.Anchor) {
+	t.Helper()
+	a.Signature = base64.StdEncoding.EncodeToString([]byte("forged"))
+	body, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("marshal anchor: %v", err)
+	}
+	if err := fx.store.Put("checkpoints/"+strconv.FormatInt(a.UpToID, 10)+".json", body); err != nil {
+		t.Fatalf("forge anchor: %v", err)
+	}
 }
 
 func TestFullVerifyAsksTheSignerAboutTheNewestAnchorOnly(t *testing.T) {
@@ -454,5 +474,104 @@ func TestASignerErrorIsRetriedOnTheNextPoll(t *testing.T) {
 	}
 	if len(fx.reporter.findings) != 1 {
 		t.Fatalf("recovered poll raised new findings: %+v", fx.reporter.findings[1:])
+	}
+}
+
+func TestDiagnoseFailsRatherThanNameTheNewestAnchorWhenTheRecheckFails(t *testing.T) {
+	fx := newCostFixture(t)
+	fx.withThreeAnchors(t)
+	fx.rewriteFromGenesis(t)
+
+	fx.store.limitLists, fx.store.listBudget = true, 1
+	d, err := fx.m.Diagnose(fx.ctx)
+	if err == nil {
+		t.Fatalf("diagnose = %+v with no error, though every anchor could not be re-checked", d.Finding)
+	}
+}
+
+func TestAForgedAnchorIsReportedEvenWhenAnotherCannotBeChecked(t *testing.T) {
+	fx := newCostFixture(t)
+	fx.withThreeAnchors(t)
+	anchors, err := worm.ReadAnchors(fx.store.ObjectStore)
+	if err != nil {
+		t.Fatalf("read anchors: %v", err)
+	}
+	unverifiable, err := base64.StdEncoding.DecodeString(anchors[1].Signature)
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+	fx.signer.failSigs = map[string]bool{string(unverifiable): true}
+	for i, a := range anchors {
+		if i != 1 {
+			fx.forge(t, a)
+		}
+	}
+
+	if err := fx.m.FullVerify(fx.ctx); err != nil {
+		t.Fatalf("full verify: %v", err)
+	}
+	f := fx.reporter.findings
+	if len(f) != 1 || f[0].Reason != monitor.ReasonAnchorSignatureInvalid {
+		t.Fatalf("findings = %+v, want one %s", f, monitor.ReasonAnchorSignatureInvalid)
+	}
+	if !fx.m.Halted() {
+		t.Fatal("forged anchors did not halt the monitor because another anchor could not be checked")
+	}
+}
+
+func TestACleanRecheckClearsAHaltDespiteAForgedOldAnchor(t *testing.T) {
+	fx := newCostFixture(t)
+	anchors := fx.withThreeAnchors(t)
+	if _, err := fx.pool.Exec(fx.ctx, "UPDATE audit_event SET principal = 'mallory' WHERE id = 1"); err != nil {
+		t.Fatalf("tamper: %v", err)
+	}
+	if err := fx.m.FullVerify(fx.ctx); err != nil {
+		t.Fatalf("full verify: %v", err)
+	}
+	if !fx.m.Halted() {
+		t.Fatal("monitor did not halt on the tamper")
+	}
+	fx.forge(t, anchors[0])
+
+	lists := 0
+	fx.store.beforeList = func() {
+		lists++
+		if lists == 2 {
+			if _, err := fx.pool.Exec(fx.ctx, "UPDATE audit_event SET principal = 'alice' WHERE id = 1"); err != nil {
+				t.Errorf("restore: %v", err)
+			}
+		}
+	}
+	if err := fx.m.FullVerify(fx.ctx); err != nil {
+		t.Fatalf("full verify: %v", err)
+	}
+	if lists < 2 {
+		t.Fatalf("full verify listed anchors %d times, want a first pass and a re-check", lists)
+	}
+	if fx.m.Halted() {
+		t.Fatal("a clean re-check kept the halt latched because of a forged anchor below the newest valid one")
+	}
+}
+
+func TestAnAcceptanceTheSignerCannotCheckIsAskedAboutOncePerPass(t *testing.T) {
+	fx := newCostFixture(t)
+	anchors := fx.withThreeAnchors(t)
+	junk := worm.Acceptance{
+		DivergentID: anchors[0].UpToID, Reason: verify.ReasonAnchorHeadMismatch,
+		Expected: "aa", Actual: "bb", ResumeHash: "bb",
+		Signature: base64.StdEncoding.EncodeToString([]byte("unverifiable")), KeyID: "k1",
+	}
+	if err := worm.WriteAcceptance(fx.store, junk); err != nil {
+		t.Fatalf("write acceptance: %v", err)
+	}
+	fx.signer.failSigs = map[string]bool{"unverifiable": true}
+
+	fx.resetCounts()
+	if err := fx.m.FullVerify(fx.ctx); err != nil {
+		t.Fatalf("full verify: %v", err)
+	}
+	if fx.signer.verifies != 2 {
+		t.Fatalf("a full verify made %d Verify calls, want 2 (the newest anchor and the acceptance once)",
+			fx.signer.verifies)
 	}
 }

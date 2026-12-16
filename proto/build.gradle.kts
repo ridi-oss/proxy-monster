@@ -13,8 +13,8 @@ plugins {
     id("com.google.protobuf") version "0.10.1"
 }
 
-val protobufVersion = "4.36.2"
-val grpcVersion = "1.85.1"
+val protobufVersion = "4.37.0"
+val grpcVersion = "1.86.0"
 val grpcKotlinVersion = "1.5.0"
 
 dependencies {

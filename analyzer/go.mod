@@ -6,7 +6,7 @@
 // analyzer/README.md for how the pin is bumped.
 module github.com/ridi-oss/proxy-monster/analyzer
 
-go 1.26.10
+go 1.27.5
 
 require github.com/ridi-oss/sqlglot-go v0.39.1
 

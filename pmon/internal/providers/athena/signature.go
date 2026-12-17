@@ -58,10 +58,10 @@ func parseAuthorization(value string) (authorization, error) {
 
 // verifySignature checks a SigV4 request the way AWS would: the credential scope must be this region and
 // service, the timestamp within five minutes, the payload hash and every signed header must match, and the
-// recomputed signature must equal the presented one. Host, content-type, date, and target must be signed.
+// recomputed signature must equal the presented one. Host and date must be signed, and content-type and target when sent.
 func verifySignature(request *http.Request, body []byte, credentials aws.Credentials, region string, now time.Time) error {
 	if len(request.Header.Values("Authorization")) != 1 || len(request.Header.Values("X-Amz-Date")) != 1 ||
-		len(request.Header.Values("X-Amz-Target")) != 1 || len(request.Header.Values("Content-Type")) != 1 ||
+		len(request.Header.Values("X-Amz-Target")) > 1 || len(request.Header.Values("Content-Type")) > 1 ||
 		len(request.Header.Values("X-Amz-Security-Token")) != 0 {
 		return errSignature
 	}
@@ -118,7 +118,7 @@ func verifySignature(request *http.Request, body []byte, credentials aws.Credent
 		}
 	}
 	for _, name := range []string{"host", "content-type", "x-amz-date", "x-amz-target"} {
-		if !signed[name] {
+		if !signed[name] && (name == "host" || name == "x-amz-date" || len(request.Header.Values(name)) > 0) {
 			return errSignature
 		}
 	}

@@ -714,6 +714,8 @@ func TestPostgresCTIDResolutionBoundaries(t *testing.T) {
 		cases := []string{
 			"UPDATE users u SET email = 'x' FROM orders o WHERE ctid = '(0,1)'",
 			"UPDATE users u SET email = 'x' FROM (SELECT id AS ctid FROM orders) o WHERE ctid = 1",
+			// Ambiguous between two aliases of the same table; PG rejects it too ("column reference ctid is ambiguous").
+			"UPDATE users u SET email = (SELECT o.email FROM orders o, orders p WHERE ctid = '(0,1)') WHERE u.id = 1",
 		}
 		for _, sql := range cases {
 			t.Run(sql, func(t *testing.T) {
@@ -722,13 +724,6 @@ func TestPostgresCTIDResolutionBoundaries(t *testing.T) {
 					t.Fatalf("ambiguous write CTID must fail closed: %+v", result)
 				}
 			})
-		}
-		// A payload ctid ambiguous between two aliases of the SAME table falls back to the write
-		// target's identity (users.ctid) — a ctid grant still gates the read, and PG rejects the
-		// statement itself ("column reference ctid is ambiguous") before anything executes.
-		sameTable := "UPDATE users u SET email = (SELECT o.email FROM orders o, orders p WHERE ctid = '(0,1)') WHERE u.id = 1"
-		if grants := grantsOf(t, sameTable, catalog); !grants["users.ctid"] && !grants["orders.ctid"] {
-			t.Fatalf("ambiguous payload CTID must still be gated by a ctid grant: %v", grants)
 		}
 	})
 

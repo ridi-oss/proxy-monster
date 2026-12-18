@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.48](https://github.com/ridi-oss/proxy-monster/compare/server-v0.1.47...server-v0.1.48) (2026-12-18)
+
+
+### Build & Dependencies
+
+* **deps:** Bump actions/create-github-app-token from 3.3.0 to 3.4.0 ([#731](https://github.com/ridi-oss/proxy-monster/issues/731)) ([d5987de](https://github.com/ridi-oss/proxy-monster/commit/d5987dec224b152459223fba0f0c98653d1588b9))
+* **deps:** Bump aws-actions/amazon-ecr-login from 2.1.7 to 2.2.1 ([#744](https://github.com/ridi-oss/proxy-monster/issues/744)) ([7ab9f21](https://github.com/ridi-oss/proxy-monster/commit/7ab9f2179ce6e5dda53cfb9d72b17242a1d27c69))
+* **deps:** Bump aws-actions/configure-aws-credentials ([#741](https://github.com/ridi-oss/proxy-monster/issues/741)) ([c5da4b3](https://github.com/ridi-oss/proxy-monster/commit/c5da4b38739e96225214b37eb8891752a2199b98))
+* **deps:** Bump the jvm group across 1 directory with 32 updates ([#745](https://github.com/ridi-oss/proxy-monster/issues/745)) ([36e2ee8](https://github.com/ridi-oss/proxy-monster/commit/36e2ee82955ee828c81cb4b7c19c9033554a9c6d))
+* **deps:** Bump the web group across 1 directory with 16 updates ([#742](https://github.com/ridi-oss/proxy-monster/issues/742)) ([480e39e](https://github.com/ridi-oss/proxy-monster/commit/480e39e171285c8c3c7a9f79201839b4854f040a))
+* **deps:** Bump vitest from 4.1.11 to 5.1.1 in /web ([#735](https://github.com/ridi-oss/proxy-monster/issues/735)) ([15c6313](https://github.com/ridi-oss/proxy-monster/commit/15c6313dcd7fe12021b95385a4c68d2512de478b))
+
 ## [0.1.47](https://github.com/ridi-oss/proxy-monster/compare/server-v0.1.46...server-v0.1.47) (2026-11-23)
 
 

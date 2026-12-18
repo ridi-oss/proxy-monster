@@ -5,7 +5,7 @@ plugins {
     kotlin("plugin.serialization")
 }
 
-val ktorVersion = "3.6.1"
+val ktorVersion = "3.6.2"
 val testcontainersVersion = "1.21.4"
 
 dependencies {

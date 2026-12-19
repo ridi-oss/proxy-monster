@@ -5,6 +5,8 @@
 
 extern void goUpdateReady(char *version, bool interactive);
 
+// Each pm_ function drains its own autorelease pool, as native_darwin.m explains.
+
 // Sparkle is loaded at run time, so a build without it (a `go build`, the tests) still links. These declare
 // the few Sparkle methods called; the delegate's are found by selector.
 @protocol PMSparkleUpdater <NSObject>
@@ -58,68 +60,86 @@ static id<PMSparkleController> controller;
 static PMUpdaterDelegate *updaterDelegate;
 
 // Only release builds carry a feed (build-app.sh).
-bool pm_updates_configured(void) { return [[NSBundle mainBundle] objectForInfoDictionaryKey:@"SUFeedURL"] != nil; }
+bool pm_updates_configured(void) {
+  @autoreleasepool {
+    return [[NSBundle mainBundle] objectForInfoDictionaryKey:@"SUFeedURL"] != nil;
+  }
+}
 
 bool pm_updates_auto(void) {
-  id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"SUEnableAutomaticChecks"];
-  if (v == nil) {
-    v = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"SUEnableAutomaticChecks"];
+  @autoreleasepool {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"SUEnableAutomaticChecks"];
+    if (v == nil) {
+      v = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"SUEnableAutomaticChecks"];
+    }
+    return [v boolValue];
   }
-  return [v boolValue];
 }
 
 // An organization can turn updates off with a configuration profile; the setting is then read-only.
 bool pm_updates_forced(void) {
-  return [[NSUserDefaults standardUserDefaults] objectIsForcedForKey:@"SUEnableAutomaticChecks"];
+  @autoreleasepool {
+    return [[NSUserDefaults standardUserDefaults] objectIsForcedForKey:@"SUEnableAutomaticChecks"];
+  }
 }
 
 bool pm_updater_start(void) {
-  if (!pm_updates_configured()) {
-    return false;
+  @autoreleasepool {
+    if (!pm_updates_configured()) {
+      return false;
+    }
+    NSString *path = [[NSBundle mainBundle].privateFrameworksPath stringByAppendingPathComponent:@"Sparkle.framework"];
+    NSError *error = nil;
+    if (![[NSBundle bundleWithPath:path] loadAndReturnError:&error]) {
+      NSLog(@"pmontray: Sparkle did not load: %@", error);
+      return false;
+    }
+    Class cls = NSClassFromString(@"SPUStandardUpdaterController");
+    if (cls == nil) {
+      return false;
+    }
+    void (^create)(void) = ^{
+      updaterDelegate = [PMUpdaterDelegate new];
+      controller = [[cls alloc] initWithStartingUpdater:YES
+                                        updaterDelegate:updaterDelegate
+                                     userDriverDelegate:updaterDelegate];
+    };
+    if ([NSThread isMainThread]) {
+      create();
+    } else {
+      dispatch_sync(dispatch_get_main_queue(), create);
+    }
+    return controller != nil;
   }
-  NSString *path = [[NSBundle mainBundle].privateFrameworksPath stringByAppendingPathComponent:@"Sparkle.framework"];
-  NSError *error = nil;
-  if (![[NSBundle bundleWithPath:path] loadAndReturnError:&error]) {
-    NSLog(@"pmontray: Sparkle did not load: %@", error);
-    return false;
-  }
-  Class cls = NSClassFromString(@"SPUStandardUpdaterController");
-  if (cls == nil) {
-    return false;
-  }
-  void (^create)(void) = ^{
-    updaterDelegate = [PMUpdaterDelegate new];
-    controller = [[cls alloc] initWithStartingUpdater:YES updaterDelegate:updaterDelegate userDriverDelegate:updaterDelegate];
-  };
-  if ([NSThread isMainThread]) {
-    create();
-  } else {
-    dispatch_sync(dispatch_get_main_queue(), create);
-  }
-  return controller != nil;
 }
 
 void pm_updater_check(void) {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    [NSApp activateIgnoringOtherApps:YES];
-    [controller checkForUpdates:nil];
-  });
+  @autoreleasepool {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [NSApp activateIgnoringOtherApps:YES];
+      [controller checkForUpdates:nil];
+    });
+  }
 }
 
 void pm_updater_set_auto(bool on) {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    controller.updater.automaticallyChecksForUpdates = on;
-    controller.updater.automaticallyDownloadsUpdates = on;
-  });
+  @autoreleasepool {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      controller.updater.automaticallyChecksForUpdates = on;
+      controller.updater.automaticallyDownloadsUpdates = on;
+    });
+  }
 }
 
 // Installs the held update; Sparkle then relaunches the app. The block stays held: Sparkle may need it again
 // if the termination it starts is canceled.
 void pm_updater_install(void) {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    if (pendingInstall) {
-      installing = YES;
-      pendingInstall();
-    }
-  });
+  @autoreleasepool {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (pendingInstall) {
+        installing = YES;
+        pendingInstall();
+      }
+    });
+  }
 }

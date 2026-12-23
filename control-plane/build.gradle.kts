@@ -8,8 +8,8 @@ plugins {
     application
 }
 
-val ktorVersion = "3.6.2"
-val flywayVersion = "13.14.0"
+val ktorVersion = "3.6.3"
+val flywayVersion = "13.15.0"
 val testcontainersVersion = "1.21.4"
 // 0.10.0 is the last official kotlin-sdk line built on Ktor 3.2.x (3.2.3); newer releases require
 // Ktor 3.3/3.4. It provides the official stateless Streamable HTTP server/client and structured tools.
@@ -55,7 +55,7 @@ dependencies {
     // Control-plane store: PostgreSQL only (plain JDBC + Hikari pooling + Flyway migrations).
     // Db.kt hardcodes org.postgresql.Driver; there is no MySQL store variant.
     implementation("com.zaxxer:HikariCP:7.1.0")
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
     // Target databases (what the proxy protects) are a separate axis from the store above.
     // MySQL is the primary target engine. Connector/J drives the MySQL-target DB-backed tests;
     // the control plane itself opens no JDBC connection to a target (the Go proxy introspects).
@@ -63,7 +63,7 @@ dependencies {
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     implementation("org.flywaydb:flyway-database-postgresql:$flywayVersion")
 
-    implementation("ch.qos.logback:logback-classic:1.6.8")
+    implementation("ch.qos.logback:logback-classic:1.6.10")
 
     // Cedar policy engine (authz decision service, docs/authz-model.md). `uber` classifier bundles
     // the per-platform JNI native libs (jne/<os>/<arch>/libcedar_java_ffi.*) that the plain jar lacks.

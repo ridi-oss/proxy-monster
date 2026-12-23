@@ -13,7 +13,7 @@ plugins {
     id("com.google.protobuf") version "0.10.1"
 }
 
-val protobufVersion = "4.37.0"
+val protobufVersion = "4.37.1"
 val grpcVersion = "1.86.0"
 val grpcKotlinVersion = "1.5.0"
 

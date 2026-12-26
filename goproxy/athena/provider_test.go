@@ -16,10 +16,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/smithy-go/middleware"
 	enginepb "github.com/ridi-oss/proxy-monster/analyzer/probe/pb"
 	"github.com/ridi-oss/proxy-monster/goproxy/config"
 	"github.com/ridi-oss/proxy-monster/goproxy/httpdb"
 )
+
+// sdkOperationHeader carries the operation the SDK put on the request context, as the transport saw it, so a
+// fake can check that the name reaches the transport layer.
+const sdkOperationHeader = "X-Test-Sdk-Operation"
 
 type endpointTransport struct {
 	endpoint  *url.URL
@@ -30,6 +35,9 @@ func (t endpointTransport) RoundTrip(request *http.Request) (*http.Response, err
 	request = request.Clone(request.Context())
 	if request.Host == "" {
 		request.Host = request.URL.Host
+	}
+	if operation := middleware.GetOperationName(request.Context()); operation != "" {
+		request.Header.Set(sdkOperationHeader, operation)
 	}
 	request.URL.Scheme, request.URL.Host = t.endpoint.Scheme, t.endpoint.Host
 	return t.transport.RoundTrip(request)
@@ -48,6 +56,7 @@ func testTargetIn(t *testing.T, database string, handler http.HandlerFunc) *targ
 			_, _ = io.WriteString(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/test-role/session</Arn><UserId>AROATEST:session</UserId><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`)
 			return
 		}
+		asJSON11(t, request)
 		handler(w, request)
 	}))
 	t.Cleanup(server.Close)
@@ -191,6 +200,10 @@ func TestSDKMetadataPreservesCatalogAndPartitions(t *testing.T) {
 	target := testTarget(t, func(w http.ResponseWriter, request *http.Request) {
 		operation := request.Header.Get("X-Amz-Target")
 		calls[operation]++
+		// metadataTransport picks responses by this name, so every call, each page included, must carry it.
+		if got := "AmazonAthena." + request.Header.Get(sdkOperationHeader); got != operation {
+			t.Errorf("transport saw SDK operation %q for %s", got, operation)
+		}
 		if !strings.Contains(request.Header.Get("Authorization"), "/us-east-1/athena/aws4_request") {
 			t.Error("SDK request is unsigned")
 		}

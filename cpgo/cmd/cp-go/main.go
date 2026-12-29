@@ -349,21 +349,8 @@ func run(ctx context.Context, cfg config) int {
 	grpcSrv := front.NewGRPC(conn, grpc.UnaryInterceptor(grpcsvc.SecretToken(cfg.SecretToken)))
 	grpcsvc.Register(grpcSrv, pool, decider)
 
-	httpLn, err := net.Listen("tcp", httpSrv.Addr)
-	if err != nil {
-		slog.Error("cp-go: listening for HTTP: " + err.Error())
-		return shutdownChild(kt)
-	}
-	grpcLn, err := net.Listen("tcp", net.JoinHostPort(cfg.BindHost, strconv.Itoa(cfg.GRPCPort)))
-	if err != nil {
-		_ = httpLn.Close()
-		slog.Error("cp-go: listening for gRPC: " + err.Error())
-		return shutdownChild(kt)
-	}
-	go func() { served <- ignoreClosed(httpSrv.Serve(httpLn)) }()
-	go func() { served <- grpcSrv.Serve(grpcLn) }()
-	slog.Info("cp-go: serving", "http", cfg.HTTPPort, "grpc", cfg.GRPCPort, "upstream_http", cfg.ChildHTTPPort, "upstream_grpc", cfg.ChildGRPCPort)
-
+	// The tailnet comes up before the public ports, which answer the load balancer's health checks: a task
+	// that cannot join then never turns healthy, and a rolling deploy keeps the task it would have replaced.
 	httpSrvs := []httpServer{httpSrv}
 	if cfg.Tailnet.Enabled() {
 		// A tailnet client is never a trusted proxy: its own address is the requester, whatever it sends.
@@ -389,6 +376,23 @@ func run(ctx context.Context, cfg config) int {
 		httpSrvs = append(httpSrvs, host)
 		slog.Info("cp-go: serving on the tailnet", "service", cfg.Tailnet.Service, "hostname", nodeName)
 	}
+
+	httpLn, err := net.Listen("tcp", httpSrv.Addr)
+	if err != nil {
+		slog.Error("cp-go: listening for HTTP: " + err.Error())
+		drain(kt, grpcSrv, httpSrvs...)
+		return 1
+	}
+	grpcLn, err := net.Listen("tcp", net.JoinHostPort(cfg.BindHost, strconv.Itoa(cfg.GRPCPort)))
+	if err != nil {
+		_ = httpLn.Close()
+		slog.Error("cp-go: listening for gRPC: " + err.Error())
+		drain(kt, grpcSrv, httpSrvs...)
+		return 1
+	}
+	go func() { served <- ignoreClosed(httpSrv.Serve(httpLn)) }()
+	go func() { served <- grpcSrv.Serve(grpcLn) }()
+	slog.Info("cp-go: serving", "http", cfg.HTTPPort, "grpc", cfg.GRPCPort, "upstream_http", cfg.ChildHTTPPort, "upstream_grpc", cfg.ChildGRPCPort)
 
 	code := 0
 	select {

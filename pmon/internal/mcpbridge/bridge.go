@@ -22,6 +22,10 @@ type Token struct {
 	URL       string
 	Value     string
 	ExpiresAt time.Time
+	// Refused is the error a request gets when the endpoint answers 401 to this token, in place of the HTTP
+	// status; it says how to get a token the endpoint takes. Non-empty also retries a 403 with a fresh token, as
+	// for a 401: the source may have a different token by now. Empty reports the status.
+	Refused string
 }
 
 // TokenSource mints a fresh token. Its error text reaches the user, so it should say how to recover.
@@ -79,10 +83,10 @@ func (b *Bridge) relay(ctx context.Context, msg []byte) {
 	var env envelope
 	_ = json.Unmarshal(msg, &env)
 	isRequest := len(env.ID) > 0 && env.Method != ""
-	resp, err := b.post(ctx, msg, false)
-	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+	resp, tok, err := b.post(ctx, msg, false)
+	if err == nil && (resp.StatusCode == http.StatusUnauthorized || (resp.StatusCode == http.StatusForbidden && tok.Refused != "")) {
 		resp.Body.Close()
-		resp, err = b.post(ctx, msg, true)
+		resp, tok, err = b.post(ctx, msg, true)
 	}
 	if err != nil {
 		if isRequest {
@@ -118,20 +122,25 @@ func (b *Bridge) relay(ctx context.Context, msg []byte) {
 			}
 		case isJSONRPC(trimmed):
 			onMessage(trimmed)
+		case tok.Refused != "" && resp.StatusCode == http.StatusUnauthorized:
+			if isRequest {
+				b.writeError(env.ID, tok.Refused)
+			}
 		case resp.StatusCode >= 300 && isRequest:
 			b.writeError(env.ID, fmt.Sprintf("the MCP server answered HTTP %d: %s", resp.StatusCode, snippet(trimmed)))
 		}
 	}
 }
 
-func (b *Bridge) post(ctx context.Context, msg []byte, fresh bool) (*http.Response, error) {
+// post sends msg with the current token, and returns the token it sent.
+func (b *Bridge) post(ctx context.Context, msg []byte, fresh bool) (*http.Response, Token, error) {
 	tok, err := b.token(ctx, fresh)
 	if err != nil {
-		return nil, err
+		return nil, tok, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tok.URL, bytes.NewReader(msg))
 	if err != nil {
-		return nil, err
+		return nil, tok, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -144,7 +153,8 @@ func (b *Bridge) post(ctx context.Context, msg []byte, fresh bool) (*http.Respon
 		req.Header.Set("Mcp-Session-Id", b.sessionID)
 	}
 	b.hdrMu.Unlock()
-	return b.HTTP.Do(req)
+	resp, err := b.HTTP.Do(req)
+	return resp, tok, err
 }
 
 // token returns the cached token or mints one; minting is serialized so requests after a 401 share one token.

@@ -297,6 +297,7 @@ func (d *Daemon) Status() control.Status {
 			SessionExpiresAt:   srv.SessionExpiresAt,
 			Scopes:             slices.Clone(srv.Scopes),
 			ElevatedUntil:      srv.ElevatedUntil,
+			PAT:                srv.PAT != "",
 			ReauthRequired:     d.reauthRequired[name],
 			LastDiscoveryError: d.lastDiscoveryErr[name],
 		})
@@ -473,7 +474,13 @@ func (d *Daemon) Login(ctx context.Context, req control.LoginRequest, onEvent fu
 	return nil
 }
 
-// MCPToken mints an MCP access token from a server's login, so a bridge never reads credentials itself.
+// patRecheck is the expiry MCPToken gives a personal access token. The token lives far longer, but a bridge
+// that asks again this often picks up a login, logout, new token or URL change made meanwhile. It must exceed
+// mcpbridge's 30s expiryMargin, or the bridge would ask before every request.
+const patRecheck = time.Minute
+
+// MCPToken mints an MCP access token from a server's login, so a bridge never reads credentials itself. With
+// no live login it hands out the server's personal access token, which the control plane's /mcp accepts as is.
 func (d *Daemon) MCPToken(ctx context.Context, req control.MCPTokenRequest) (control.MCPToken, error) {
 	name := d.serverName(req.Server)
 	srv := d.snapshot().Servers[name]
@@ -483,20 +490,106 @@ func (d *Daemon) MCPToken(ctx context.Context, req control.MCPTokenRequest) (con
 	if srv == nil {
 		return control.MCPToken{}, fmt.Errorf("unknown server %q — set it up with `pmon server set %s --url <control-plane-url>`, then `pmon login %s`", name, name, name)
 	}
-	if !srv.LoggedIn() || srv.RenewalToken == "" {
-		return control.MCPToken{}, fmt.Errorf("not logged in to %q — run `pmon login %s`", name, name)
+	if srv.LoggedIn() && srv.RenewalToken != "" {
+		tok, err := login.ExchangeMCP(ctx, d.httpClient, srv.ControlPlane, srv.RenewalToken)
+		if err == nil {
+			return control.MCPToken{URL: srv.ControlPlane + "/mcp", Token: tok.AccessToken, ExpiresAt: tok.ExpiresAt, Scope: tok.Scope}, nil
+		}
+		if !errors.Is(err, login.ErrMCPRefused) {
+			return control.MCPToken{}, mcpExchangeError(name, srv.ControlPlane, err)
+		}
+		// A logout or URL change during the exchange took the PAT with it.
+		cur := d.snapshot().Servers[name]
+		if cur == nil || cur.ID != srv.ID || cur.ControlPlane != srv.ControlPlane {
+			return control.MCPToken{}, notLoggedIn(name)
+		}
+		if cur.PAT == "" {
+			return control.MCPToken{}, mcpExchangeError(name, srv.ControlPlane, err)
+		}
+		srv = cur
 	}
-	tok, err := login.ExchangeMCP(ctx, d.httpClient, srv.ControlPlane, srv.RenewalToken)
-	if errors.Is(err, login.ErrMCPRefused) {
-		return control.MCPToken{}, fmt.Errorf("the login to %q has ended — run `pmon login %s`", name, name)
+	if srv.PAT == "" {
+		return control.MCPToken{}, notLoggedIn(name)
 	}
-	if errors.Is(err, login.ErrMCPUnsupported) {
-		return control.MCPToken{}, fmt.Errorf("%q (%s) does not support `pmon mcp` yet — its proxy-monster server needs an upgrade", name, srv.ControlPlane)
+	return control.MCPToken{
+		URL: srv.ControlPlane + "/mcp", Token: srv.PAT, PAT: true,
+		ExpiresAt: time.Now().Add(patRecheck).UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func notLoggedIn(name string) error {
+	return fmt.Errorf("not logged in to %q — run `pmon login %s`, or `pmon login --token %s` with a personal access token", name, name, name)
+}
+
+func mcpExchangeError(name, controlPlane string, err error) error {
+	switch {
+	case errors.Is(err, login.ErrMCPRefused):
+		return fmt.Errorf("the login to %q has ended — run `pmon login %s`", name, name)
+	case errors.Is(err, login.ErrMCPUnsupported):
+		return fmt.Errorf("%q (%s) does not support `pmon mcp` yet — its proxy-monster server needs an upgrade", name, controlPlane)
+	default:
+		return fmt.Errorf("could not get an MCP token from %q: %w", name, err)
 	}
+}
+
+// SetPAT stores a personal access token on a server for MCPToken to fall back on. It leaves the server's login
+// and brokers alone: a PAT reaches no database.
+func (d *Daemon) SetPAT(ctx context.Context, req control.SetPATRequest) (control.SetPATResult, error) {
+	if err := control.ValidPAT(req.Token); err != nil {
+		return control.SetPATResult{}, err
+	}
+	var cp string
+	if req.ControlPlane != "" {
+		var err error
+		if cp, err = normalizeControlPlane(req.ControlPlane); err != nil {
+			return control.SetPATResult{}, err
+		}
+	}
+	name := req.Server
+	if name == "" && cp != "" {
+		var err error
+		if name, err = d.nameForURL(ctx, cp); err != nil {
+			return control.SetPATResult{}, err
+		}
+	}
+	name = d.serverName(name)
+	if err := state.ValidServerName(name); err != nil {
+		return control.SetPATResult{}, err
+	}
+	if cp != "" {
+		if _, err := d.setServer(name, cp, req.Server != ""); err != nil {
+			return control.SetPATResult{}, err
+		}
+	}
+	srv := d.snapshot().Servers[name]
+	switch {
+	case srv == nil && req.Server == "":
+		return control.SetPATResult{}, errors.New("no default server — set one with `pmon login --token --url <control-plane-url>`, or pick one with `pmon server default <name>`")
+	case srv == nil:
+		return control.SetPATResult{}, fmt.Errorf("unknown server %q — set it with `pmon login --token --url <control-plane-url> %s`", name, name)
+	}
+	mu := lockOf(&d.serverMus, name)
+	mu.Lock()
+	err := d.commit(storePAT(name, srv, cp, req.Token))
+	mu.Unlock()
 	if err != nil {
-		return control.MCPToken{}, fmt.Errorf("could not get an MCP token from %q: %w", name, err)
+		return control.SetPATResult{}, err
 	}
-	return control.MCPToken{URL: srv.ControlPlane + "/mcp", Token: tok.AccessToken, ExpiresAt: tok.ExpiresAt, Scope: tok.Scope}, nil
+	d.publishStatus()
+	return control.SetPATResult{Server: name}, nil
+}
+
+// storePAT puts token on server name, refusing if it is no longer seen, or no longer at cp when SetPAT set a
+// URL: a token belongs to the control plane it was created on.
+func storePAT(name string, seen *state.Server, cp, token string) func(*state.Config) error {
+	return func(c *state.Config) error {
+		live := c.Servers[name]
+		if live == nil || live.ID != seen.ID || live.ControlPlane != seen.ControlPlane || (cp != "" && live.ControlPlane != cp) {
+			return fmt.Errorf("server %q changed meanwhile; try again", name)
+		}
+		live.PAT = token
+		return nil
+	}
 }
 
 // Logout clears one server's credentials (or every server's) and closes its brokers, leaving the daemon
@@ -662,7 +755,7 @@ func (d *Daemon) setServer(name, controlPlane string, named bool) (control.SetSe
 			}
 		case srv.ControlPlane != cp:
 			res.Changed = true
-			res.LoggedOut = srv.LoggedIn()
+			res.LoggedOut = srv.LoggedIn() || srv.PAT != ""
 			srv.ClearLogin()
 			srv.ControlPlane = cp
 		}

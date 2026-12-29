@@ -62,6 +62,9 @@ type Server struct {
 	// Scopes is what the login granted. Those beyond mcp:read and mcp:query last until ElevatedUntil.
 	Scopes        []string `json:"scopes,omitempty"`
 	ElevatedUntil string   `json:"elevatedUntil,omitempty"`
+	// PAT is a personal access token created in the console, which `pmon mcp` sends to this control plane's
+	// /mcp when there is no live login. It reaches no database, so it does not make the server logged in.
+	PAT string `json:"pat,omitempty"`
 	// Ports is the STICKY datasource-name -> local loopback port map, persisted so a datasource keeps the
 	// same port across daemon restarts. Unique across every server.
 	Ports map[string]int `json:"ports"`
@@ -423,10 +426,11 @@ func (s *Server) LoggedIn() bool {
 	return s != nil && s.Token != "" && s.ControlPlane != ""
 }
 
-// ClearLogin drops the credentials, keeping the control plane and the sticky ports.
+// ClearLogin drops the credentials, the personal access token included, keeping the control plane and the
+// sticky ports.
 func (s *Server) ClearLogin() {
 	s.Principal, s.Token, s.ExpiresAt, s.IssuedAt, s.SessionExpiresAt, s.RenewalToken = "", "", "", "", "", ""
-	s.Scopes, s.ElevatedUntil = nil, ""
+	s.Scopes, s.ElevatedUntil, s.PAT = nil, "", ""
 }
 
 // Resolve is name, or the default server when name is empty.

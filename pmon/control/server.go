@@ -45,8 +45,10 @@ type Backend interface {
 	Subscribe() (<-chan Event, func())
 	// Shutdown asks the daemon to exit gracefully.
 	Shutdown()
-	// MCPToken mints an MCP access token from a server's login.
+	// MCPToken mints an MCP access token from a server's login, else hands out its personal access token.
 	MCPToken(ctx context.Context, req MCPTokenRequest) (MCPToken, error)
+	// SetPAT stores a personal access token on a server.
+	SetPAT(ctx context.Context, req SetPATRequest) (SetPATResult, error)
 }
 
 // Server serves the control API on the daemon's unix socket.
@@ -99,6 +101,7 @@ func Listen(backend Backend) (*Server, error) {
 	mux.HandleFunc(PathServerUnset, s.handleServerUnset)
 	mux.HandleFunc(PathServerDefault, s.handleServerDefault)
 	mux.HandleFunc(PathServerRename, s.handleServerRename)
+	mux.HandleFunc(PathServerPAT, s.handleServerPAT)
 	mux.HandleFunc(PathRemoteAdd, s.remoteHandler(s.backend.AddRemote))
 	mux.HandleFunc(PathRemoteRemove, s.remoteHandler(s.backend.RemoveRemote))
 	mux.HandleFunc(PathRemoteReconnect, s.remoteHandler(s.backend.ReconnectRemote))
@@ -288,6 +291,23 @@ func (s *Server) handleServerRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.backend.RenameServer(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleServerPAT(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var req SetPATRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.backend.SetPAT(r.Context(), req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

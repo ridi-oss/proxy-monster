@@ -1,9 +1,13 @@
 package cli
 
 import (
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/alecthomas/kong"
+
+	"github.com/ridi-oss/proxy-monster/pmon/control"
 )
 
 // version is what this binary reports: `pmon --version`, the daemon's /status, and the skew warning.
@@ -36,6 +40,10 @@ var localOnly = map[string]bool{"remote": true, "daemon": true, "socket-path": t
 // Main parses the command line and runs the chosen command, reporting v as this binary's version.
 func Main(v string) {
 	version = v
+	if err := refusePATArgs(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "pmon: error:", err)
+		os.Exit(1)
+	}
 	var r root
 	ctx := kong.Parse(&r,
 		kong.Name("pmon"),
@@ -47,4 +55,16 @@ func Main(v string) {
 		ctx.FatalIfErrorf(useRemote(r.OnRemote))
 	}
 	ctx.FatalIfErrorf(ctx.Run())
+}
+
+// refusePATArgs refuses a personal access token anywhere on the command line, `--flag=pmp_…` included, before
+// kong can quote it back in an error.
+func refusePATArgs(args []string) error {
+	for _, arg := range args {
+		_, value, _ := strings.Cut(arg, "=")
+		if strings.HasPrefix(arg, control.PATPrefix) || (strings.HasPrefix(arg, "-") && strings.HasPrefix(value, control.PATPrefix)) {
+			return patOnCommandLine()
+		}
+	}
+	return nil
 }

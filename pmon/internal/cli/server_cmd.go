@@ -47,6 +47,9 @@ func (c *serverSetCmd) Run() error {
 	if res.NotEndedOnServer {
 		warnNotEnded(res.Name)
 	}
+	if res.Changed {
+		warnPATForgotten(s, res.Name)
+	}
 	hint := loginHint(res.Name, res.Default)
 	switch {
 	case res.Created:
@@ -92,6 +95,7 @@ func (c *serverUnsetCmd) Run() error {
 		return err
 	}
 	warnNotEnded(notEnded...)
+	warnPATForgotten(s, name)
 	fmt.Printf("server %q deleted\n", name)
 	return nil
 }
@@ -212,12 +216,24 @@ func (serverListCmd) Run() error {
 // loginSummary is a server's login state in one line.
 func loginSummary(srv control.ServerInfo) string {
 	switch {
+	case !srv.LoggedIn && srv.PAT:
+		return "not logged in — MCP through a personal access token"
 	case !srv.LoggedIn:
 		return "not logged in"
 	case srv.ReauthRequired:
 		return srv.Principal + " — reauth REQUIRED"
 	default:
 		return srv.Principal + " — token " + expiryLine(srv.ExpiresAt)
+	}
+}
+
+// warnPATForgotten tells that a personal access token pmon dropped still works on the server: only the console
+// revokes one. s is the status from before the drop.
+func warnPATForgotten(s *control.Status, servers ...string) {
+	for _, name := range servers {
+		if srv := s.Server(name); srv != nil && srv.PAT {
+			fmt.Fprintf(os.Stderr, "note: pmon forgot the personal access token for %q, but it stays valid until it expires — revoke it in the console to end it\n", name)
+		}
 	}
 }
 

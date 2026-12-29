@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,8 +16,9 @@ import (
 )
 
 // mcpCmd is a local stdio MCP server that relays to the server's `/mcp` with an MCP token the daemon mints
-// from the pmon login. Stdout carries only JSON-RPC; every other message goes to stderr. With --install or
-// --uninstall it instead registers that relay with the AI apps on this machine (mcp_install.go).
+// from the pmon login, or with the server's personal access token while there is no login. Stdout carries
+// only JSON-RPC; every other message goes to stderr. With --install or --uninstall it instead registers that
+// relay with the AI apps on this machine (mcp_install.go).
 type mcpCmd struct {
 	Install   bool     `help:"Register pmon mcp with the AI apps on this machine (Claude Desktop, Claude Code, Codex)." xor:"mode"`
 	Uninstall bool     `help:"Remove pmon mcp from the AI apps on this machine." xor:"mode"`
@@ -44,9 +46,12 @@ func (c *mcpCmd) Run() error {
 	if err != nil {
 		return err
 	}
+	name := server
 	if s, err := client.Status(ctx); err == nil {
 		warnVersionSkew(s)
+		name = cmp.Or(name, s.DefaultServer)
 	}
+	refused := fmt.Sprintf("the personal access token for %q was refused — create a new one in the console and run `%s`", name, patLoginHint(name, server == ""))
 	bridge := &mcpbridge.Bridge{
 		Tokens: func(ctx context.Context) (mcpbridge.Token, error) {
 			tok, err := client.MCPToken(ctx, control.MCPTokenRequest{Server: server})
@@ -60,7 +65,11 @@ func (c *mcpCmd) Run() error {
 			if err != nil {
 				return mcpbridge.Token{}, fmt.Errorf("the daemon returned an MCP token without a valid expiry: %w", err)
 			}
-			return mcpbridge.Token{URL: tok.URL, Value: tok.Token, ExpiresAt: expiresAt}, nil
+			out := mcpbridge.Token{URL: tok.URL, Value: tok.Token, ExpiresAt: expiresAt}
+			if tok.PAT {
+				out.Refused = refused
+			}
+			return out, nil
 		},
 		HTTP: &http.Client{},
 		In:   os.Stdin,

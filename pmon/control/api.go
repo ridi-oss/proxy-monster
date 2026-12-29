@@ -7,8 +7,10 @@ package control
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ridi-oss/proxy-monster/pmon/driver"
 )
@@ -57,6 +59,9 @@ type ServerInfo struct {
 	// Scopes beyond mcp:read and mcp:query last until ElevatedUntil.
 	Scopes        []string `json:"scopes,omitempty"`
 	ElevatedUntil string   `json:"elevatedUntil,omitempty"`
+	// PAT reports a stored personal access token, which `pmon mcp` uses while there is no live login. It does
+	// not set LoggedIn: a PAT reaches no database.
+	PAT bool `json:"pat,omitempty"`
 	// ReauthRequired is set once renewal has been refused: the session window closed, so brokering keeps
 	// working only until the wire token expires and the user must log in again.
 	ReauthRequired bool `json:"reauthRequired"`
@@ -249,6 +254,32 @@ type MCPToken struct {
 	Token     string `json:"token"`
 	ExpiresAt string `json:"expiresAt"`
 	Scope     string `json:"scope"`
+	// PAT reports that Token is the server's personal access token rather than one minted from a login.
+	PAT bool `json:"pat,omitempty"`
+}
+
+// PATPrefix starts every personal access token.
+const PATPrefix = "pmp_"
+
+// ValidPAT refuses what cannot be a personal access token, without repeating it back.
+func ValidPAT(token string) error {
+	if !strings.HasPrefix(token, PATPrefix) || len(token) == len(PATPrefix) || strings.ContainsFunc(token, unicode.IsSpace) {
+		return fmt.Errorf("that is not a personal access token: one is a single word starting with %s, created in the console", PATPrefix)
+	}
+	return nil
+}
+
+// SetPATRequest stores a personal access token on Server ([state.DefaultServer] when empty), leaving its login
+// alone. A non-empty ControlPlane first sets the server's URL, as [SetServerRequest] does.
+type SetPATRequest struct {
+	Server       string `json:"server,omitempty"`
+	ControlPlane string `json:"controlPlane,omitempty"`
+	Token        string `json:"token"`
+}
+
+// SetPATResult names the server the token was stored on, which a request naming none leaves to the daemon.
+type SetPATResult struct {
+	Server string `json:"server"`
 }
 
 // LogoutResult is the daemon's state plus the servers whose control-plane logout failed.
@@ -350,6 +381,7 @@ const (
 	PathServerUnset     = "/servers/unset"
 	PathServerDefault   = "/servers/default"
 	PathServerRename    = "/servers/rename"
+	PathServerPAT       = "/servers/pat"
 	PathReload          = "/reload"
 	PathShutdown        = "/shutdown"
 	PathEvents          = "/events"

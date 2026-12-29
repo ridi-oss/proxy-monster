@@ -98,6 +98,20 @@ server is not logged in, `pmon mcp` exits with the `pmon login` to run. Name the
 pmon server after the proxy-monster instance, as the `get_pmon_guide` MCP tool
 does, so `pmon-<instance>` names one install everywhere.
 
+For an agent that outlives a login, `pmon login --token [server]` stores a
+personal access token created in the console. It reads the token from stdin, or
+asks for it without echo, and never takes it as an argument. `pmon mcp` uses the
+login while it lasts and the token after, and a running one picks up a new
+login, logout or token within a minute; the token reaches MCP only, so databases
+still need `pmon login`. `pmon status` shows `pat: set` for a server holding
+one. Logging out, deleting the server or changing its URL drops the token from
+pmon, but it stays valid until it expires: revoke it in the console to end it.
+
+```sh
+pmon login --token hr          # paste the token at the prompt
+pbpaste | pmon login --token hr
+```
+
 ### Remotes
 
 A remote is another macOS or Linux machine whose pmon daemon this one drives
@@ -130,9 +144,10 @@ and notifies you when a connected remote drops.
 | --- | --- |
 | `pmon server set [name] --url U` / `unset [name]` / `list` | Manage servers (`-f` on `unset` skips the live-connection prompt) |
 | `pmon login [server] [--url U] [--scopes S]` | Device-auth flow; starts the daemon if needed and opens the server's brokers |
-| `pmon logout [server] [--all]` | Clear a server's credentials and close its brokers (the daemon stays up) |
+| `pmon login --token [server] [--url U]` | Store a personal access token (from stdin or a prompt) for `pmon mcp` to use when there is no login |
+| `pmon logout [server] [--all]` | Clear a server's credentials, personal access token included, and close its brokers; starts the daemon if needed and leaves it up |
 | `pmon show [server] <ds>` | One datasource's local connection string |
-| `pmon mcp [server]` | Local stdio MCP server relaying to the server's `/mcp` over the pmon login |
+| `pmon mcp [server]` | Local stdio MCP server relaying to the server's `/mcp` over the pmon login, else the personal access token |
 | `pmon status` | Daemon state: every server's login, expiry, and scopes, brokered datasources, live connections |
 | `pmon remote add <ssh-target>` / `remove <ssh-target>` / `reconnect <ssh-target>` / `list` | Manage remotes, whose daemons this one reaches over SSH |
 | `pmon --remote <ssh-target> <command>` | Run a command against a remote's daemon (also `PMON_REMOTE`) |

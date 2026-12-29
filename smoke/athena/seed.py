@@ -21,6 +21,11 @@ s3 = boto3.client("s3", **client)
 glue = boto3.client("glue", **client)
 s3.create_bucket(Bucket="acme-data")
 s3.create_bucket(Bucket="athena-results")
+# As in AWS, a query needs a result location, from the request or its workgroup.
+boto3.client("athena", **client).update_work_group(
+    WorkGroup="primary",
+    ConfigurationUpdates={"ResultConfigurationUpdates": {"OutputLocation": "s3://athena-results/"}},
+)
 s3.put_object(Bucket="acme-data", Key="users/users.csv", Body=users.encode())
 glue.create_database(DatabaseInput={"Name": "acme"})
 glue.create_table(
@@ -32,7 +37,7 @@ glue.create_table(
             "Columns": [{"Name": name, "Type": kind} for name, kind in columns],
             "Location": "s3://acme-data/users/",
         },
-        "Parameters": {"classification": "csv"},
+        "Parameters": {"classification": "csv", "skip.header.line.count": "1"},
     },
 )
 # Glue folds table and column names to lowercase when it stores them; the emulator does not, so seed them folded.
@@ -50,7 +55,7 @@ for table, prefix, names in (("accounts", "acct", ("email", "phone", "ssn", "sec
                 "Columns": [{"Name": "id", "Type": "bigint"}] + [{"Name": n, "Type": "string"} for n in names],
                 "Location": f"s3://acme-data/{table.lower()}/",
             },
-            "Parameters": {"classification": "csv"},
+            "Parameters": {"classification": "csv", "skip.header.line.count": "1"},
         },
     )
 print("athena seed: acme.users, acme.accounts, acme.customers ready")

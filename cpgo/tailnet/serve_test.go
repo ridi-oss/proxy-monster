@@ -221,27 +221,18 @@ func TestServeServiceWithTailscaleCert(t *testing.T) {
 	redirect(t, tn.web(nil), serviceVIP, "https://console."+tailnetDNS+"/console?x=1")
 }
 
-// waitForRecord waits until s has the netmap carrying the Service's DNS record, so the setup is visible. Only the
-// first message of a watch carries the netmap on every platform, so each check opens a new watch.
+// waitForRecord waits until s has the netmap carrying the Service's DNS record, so the setup is visible.
 func waitForRecord(t *testing.T, ctx context.Context, s *tsnet.Server) {
 	t.Helper()
 	lc, _ := s.LocalClient()
 	for {
-		w, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialNetMap)
-		if err != nil {
-			t.Fatal(err)
-		}
-		n, err := w.Next()
-		w.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n.NetMap != nil && slices.ContainsFunc(n.NetMap.DNS.ExtraRecords, func(r tailcfg.DNSRecord) bool { return r.Value == serviceVIP }) {
+		dns, err := lc.DNSConfig(ctx)
+		if err == nil && slices.ContainsFunc(dns.ExtraRecords, func(r tailcfg.DNSRecord) bool { return r.Value == serviceVIP }) {
 			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("the Service's DNS record never reached the node")
+			t.Fatalf("the Service's DNS record never reached the node (last DNSConfig error: %v)", err)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

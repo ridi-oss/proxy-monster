@@ -259,10 +259,12 @@ test('a page clock sixty seconds behind confirms promptly at the server-relative
   const serverClock = { now: Date.UTC(2026, 6, 23, 12) };
   await installClock(page, serverClock.now - 60_000);
   await mockCommonApp(page);
+  let touches = 0;
   let observes = 0;
-  await page.route('**/auth/session/heartbeat', (route) =>
-    fulfillJson(route, 200, sessionStatus(serverClock, 1_000, 2 * 60 * 60_000)),
-  );
+  await page.route('**/auth/session/heartbeat', async (route) => {
+    await fulfillJson(route, 200, sessionStatus(serverClock, 60_000, 2 * 60 * 60_000));
+    touches += 1;
+  });
   await page.route('**/auth/session/status', async (route) => {
     observes += 1;
     await fulfillJson(route, 401, { reason: 'expired' });
@@ -271,9 +273,10 @@ test('a page clock sixty seconds behind confirms promptly at the server-relative
 
   await page.goto('/query');
   await expect(page.getByRole('button', { name: 'sam@example.com' })).toBeVisible();
-  await advanceClock(page, serverClock, 999);
+  await expect.poll(() => touches).toBe(1);
+  await advanceClock(page, serverClock, 59_000);
   expect(observes).toBe(0);
-  await advanceClock(page, serverClock, 1);
+  await advanceClock(page, serverClock, 1_000);
   await expect(page).toHaveURL(/\/login\?reason=session_expired$/);
   expect(observes).toBe(1);
 });

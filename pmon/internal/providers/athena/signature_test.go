@@ -131,6 +131,31 @@ func TestSignatureRequiresSignedOperation(t *testing.T) {
 	}
 }
 
+// A rest-json request signs neither content-type nor target; either header, even empty, must then be signed.
+func TestSignatureRestJSONHeaders(t *testing.T) {
+	credentials := localCredentials("alice", "warehouse", "local-password")
+	rest := func(r *http.Request) {
+		r.Method = http.MethodGet
+		r.Header.Del("X-Amz-Target")
+		r.Header.Del("Content-Type")
+	}
+	if err := verifySignature(signedRequest(t, "http://127.0.0.1:32123/query-executions/q1", nil, credentials, "us-east-1", signingTime, rest), nil, credentials, "us-east-1", signingTime); err != nil {
+		t.Fatalf("rejected a signed rest-json request: %v", err)
+	}
+	for _, name := range []string{"Content-Type", "X-Amz-Target"} {
+		request := signedRequest(t, "http://127.0.0.1:32123/query-executions/q1", nil, credentials, "us-east-1", signingTime, rest)
+		request.Header[name] = []string{""}
+		if err := verifySignature(request, nil, credentials, "us-east-1", signingTime); err == nil {
+			t.Errorf("accepted an unsigned empty %s", name)
+		}
+	}
+	request := signedRequest(t, "http://127.0.0.1:32123/query-executions/q1", nil, credentials, "us-east-1", signingTime, rest)
+	request.URL.Path = "/query-executions/q2"
+	if err := verifySignature(request, nil, credentials, "us-east-1", signingTime); err == nil {
+		t.Error("accepted a changed URI label")
+	}
+}
+
 func TestLocalCredentialIdentityHasNoDelimiterCollision(t *testing.T) {
 	first := localCredentials("alice\x00team", "warehouse", "local-password")
 	second := localCredentials("alice", "team\x00warehouse", "local-password")

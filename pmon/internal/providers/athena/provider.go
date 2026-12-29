@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"time"
 
@@ -68,7 +69,8 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, incoming *http.Request) {
 		writeError(w, http.StatusForbidden, "AccessDeniedException", "pmon.sessionUnavailable")
 		return
 	}
-	if incoming.Method != http.MethodPost || incoming.URL.Path != "/" || incoming.URL.RawQuery != "" || incoming.URL.ForceQuery {
+	rest := len(incoming.Header.Values("X-Amz-Target")) == 0
+	if !rest && (incoming.Method != http.MethodPost || incoming.URL.Path != "/" || incoming.URL.RawQuery != "" || incoming.URL.ForceQuery) {
 		writeError(w, http.StatusBadRequest, "InvalidRequestException", "pmon.athena.invalidRequest")
 		return
 	}
@@ -91,7 +93,21 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, incoming *http.Request) {
 		writeError(w, http.StatusForbidden, "UnrecognizedClientException", "pmon.athena.invalidSignature")
 		return
 	}
-	if err := b.upstream.Forward(w, incoming, endpoint, credentials.Token, bytes.NewReader(body)); err != nil {
+	forwarded := incoming
+	if rest {
+		operation, rewritten, err := restToJSON(incoming.Method, incoming.URL.EscapedPath(), incoming.URL.RawQuery, body)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "InvalidRequestException", "pmon.athena.invalidRequest")
+			return
+		}
+		forwarded = incoming.Clone(incoming.Context())
+		forwarded.Method = http.MethodPost
+		forwarded.URL = &url.URL{Path: "/"}
+		forwarded.Header.Set("X-Amz-Target", "AmazonAthena."+operation)
+		forwarded.Header.Set("Content-Type", "application/x-amz-json-1.1")
+		body = rewritten
+	}
+	if err := b.upstream.Forward(w, forwarded, endpoint, credentials.Token, bytes.NewReader(body)); err != nil {
 		writeError(w, http.StatusBadGateway, "InternalServerException", "pmon.athena.upstreamUnavailable")
 	}
 }

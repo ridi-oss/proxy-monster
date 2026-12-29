@@ -1,6 +1,6 @@
 module github.com/ridi-oss/proxy-monster/goproxy
 
-go 1.26.10
+go 1.27.5
 
 require (
 	cloud.google.com/go/bigquery v1.74.0
@@ -19,7 +19,7 @@ require (
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/ridi-oss/proxy-monster/analyzer v0.0.0-00010101000000-000000000000
 	github.com/ridi-oss/proxy-monster/mysqlwire v0.1.4
-	github.com/ridi-oss/sqlglot-go v0.39.0
+	github.com/ridi-oss/sqlglot-go v0.39.1
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/tidwall/buntdb v1.4.0
 	golang.org/x/crypto v0.58.0

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.18](https://github.com/ridi-oss/proxy-monster/compare/pmon-v0.1.17...pmon-v0.1.18) (2026-12-22)
+
+
+### Bug Fixes
+
+* **pmon/tray:** drain an autorelease pool in every native entry point ([3b809ab](https://github.com/ridi-oss/proxy-monster/commit/3b809ab12f798630ca5e90b7ae64bf37b790a929))
+* **pmon:** accept Athena rest-json requests from current AWS CLIs ([4891571](https://github.com/ridi-oss/proxy-monster/commit/4891571af600ba9af0fb4ab22b9c811d63612df6))
+
 ## [0.1.17](https://github.com/ridi-oss/proxy-monster/compare/pmon-v0.1.16...pmon-v0.1.17) (2026-11-19)
 
 

@@ -151,6 +151,8 @@ type Config struct {
 	Clients oauth.Resolver
 	// Workload verifies CI OIDC tokens; nil is the exchange not configured.
 	Workload *workload.Verifier
+	// Owners names tailnet device owners for the /mcp swap under Settings.PATTailnetOwner.
+	Owners tokens.Owners
 }
 
 func SetupConfig(t *testing.T, c Config) *Env {
@@ -189,7 +191,7 @@ func SetupConfig(t *testing.T, c Config) *Env {
 		Authz:     decider,
 		Kotlin:    &e.Authz,
 	}, c.Login, clients, c.Workload)
-	e.Srv = httptest.NewServer(tokens.MCP(front.Route(mux, forward), e.St.Pool, settings, edges))
+	e.Srv = httptest.NewServer(tokens.MCP(front.Route(mux, forward), e.St.Pool, settings, edges, c.Owners))
 	t.Cleanup(e.Srv.Close)
 	return e
 }

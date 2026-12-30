@@ -133,6 +133,7 @@
     "pat_disabled": "이 서버에서는 개인 액세스 토큰을 사용할 수 없습니다.",
     "pat_scopes_required": "개인 액세스 토큰의 권한 범위를 하나 이상 선택하세요.",
     "pat_scope_not_allowed": "이 서버에서는 개인 액세스 토큰에 권한 범위 {scope}를 줄 수 없습니다.",
-    "pat_not_for_mcp": "이 개인 액세스 토큰은 MCP에 쓸 수 없습니다."
+    "pat_not_for_mcp": "이 개인 액세스 토큰은 MCP에 쓸 수 없습니다.",
+    "pat_device_not_owned": "이 개인 액세스 토큰은 소유자 본인의 tailnet 기기에서만 쓸 수 있습니다."
   }
 }

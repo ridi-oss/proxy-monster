@@ -1,6 +1,7 @@
 package tokens
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,6 +22,12 @@ import (
 	"github.com/ridi-oss/proxy-monster/cpgo/store/db"
 )
 
+// Owners names the person who owns the tailnet device at a requester IP.
+type Owners interface {
+	// Owner is the device owner's login name; an error when ip is no tailnet device or one no person owns.
+	Owner(ctx context.Context, ip string) (string, error)
+}
+
 const (
 	// patClientID is the OAuth client every MCP access token swapped for a PAT is issued to.
 	patClientID = "pat"
@@ -30,9 +37,9 @@ const (
 
 // MCP serves /mcp requests that carry a personal access token: it swaps the PAT for a short-lived MCP
 // access token, which the Kotlin control plane serving /mcp accepts, and hands the request to next.
-// Every other request goes to next untouched.
-func MCP(next http.Handler, pool *pgxpool.Pool, settings session.Settings, edges front.TrustedEdges) http.Handler {
-	return &mcpSwap{next: next, pool: pool, settings: settings, edges: edges, cached: map[int64]patAccess{}}
+// Every other request goes to next untouched. owners is nil on every listener but the tailnet's.
+func MCP(next http.Handler, pool *pgxpool.Pool, settings session.Settings, edges front.TrustedEdges, owners Owners) http.Handler {
+	return &mcpSwap{next: next, pool: pool, settings: settings, edges: edges, owners: owners, cached: map[int64]patAccess{}}
 }
 
 type mcpSwap struct {
@@ -40,6 +47,7 @@ type mcpSwap struct {
 	pool     *pgxpool.Pool
 	settings session.Settings
 	edges    front.TrustedEdges
+	owners   Owners
 
 	mu     sync.Mutex
 	cached map[int64]patAccess
@@ -100,6 +108,18 @@ func (m *mcpSwap) access(r *http.Request, token string) (int64, string, error) {
 	}
 	scope := session.CanonicalScopes(scopes)
 	ip := front.RequesterIP(r, m.edges)
+	if m.settings.PATTailnetOwner {
+		// Only the tailnet listener has owners: there tsnet attests the requester address, elsewhere a proxy could forge it.
+		if m.owners == nil {
+			slog.Warn("tokens: refused a personal access token off the tailnet", "pat", pat.ID, "ip", ip)
+			return 0, "", api.CodePATDeviceNotOwned.Err()
+		}
+		owner, err := m.owners.Owner(ctx, ip)
+		if err != nil || !strings.EqualFold(owner, pat.Principal) {
+			slog.Warn("tokens: refused a personal access token from a device its owner does not own", "pat", pat.ID, "ip", ip, "err", err)
+			return 0, "", api.CodePATDeviceNotOwned.Err()
+		}
+	}
 	if access, ok := m.cachedAccess(pat.ID); ok {
 		return pat.ID, access, nil
 	}

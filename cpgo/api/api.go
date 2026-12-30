@@ -117,6 +117,7 @@ var (
 	CodePATScopesRequired     = Code{"token.pat_scopes_required", http.StatusBadRequest}
 	CodePATScopeNotAllowed    = Code{"token.pat_scope_not_allowed", http.StatusBadRequest}
 	CodePATNotForMCP          = Code{"token.pat_not_for_mcp", http.StatusForbidden}
+	CodePATDeviceNotOwned     = Code{"token.pat_device_not_owned", http.StatusForbidden}
 )
 
 // WriteError writes an ApiError; kv is its params as alternating keys and values, kept in that order.

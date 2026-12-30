@@ -3,6 +3,7 @@ package tokens_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -218,6 +219,7 @@ const (
 	invalidPAT   = `{"code":"common.invalid_token","params":{"kind":"PAT"}}`
 	invalidAuthn = `Bearer error="invalid_token"`
 	notForMCP    = `{"code":"token.pat_not_for_mcp","params":{}}`
+	notOwners    = `{"code":"token.pat_device_not_owned","params":{}}`
 )
 
 func TestPATMCPSwap(t *testing.T) {
@@ -352,6 +354,62 @@ func TestPATMCPSwapWithPATsOff(t *testing.T) {
 	}
 }
 
+// fakeOwners answers every lookup with owner, or err, and records each address asked about.
+type fakeOwners struct {
+	owner string
+	err   error
+	asked []string
+}
+
+func (f *fakeOwners) Owner(_ context.Context, ip string) (string, error) {
+	f.asked = append(f.asked, ip)
+	return f.owner, f.err
+}
+
+func TestPATMCPSwapTailnetOwner(t *testing.T) {
+	settings := patSettings()
+	settings.PATTailnetOwner = true
+	owners := &fakeOwners{owner: "Carol@Example.com"}
+	e := routetest.SetupConfig(t, routetest.Config{Settings: settings, Owners: owners})
+	s := &swapCheck{t, e}
+	_, secret := insertPAT(t, e, "carol@example.com", "mcp:read", time.Hour)
+
+	access := s.forwarded("/mcp", secret)
+	if strings.Join(owners.asked, ",") != "127.0.0.1" {
+		t.Fatalf("asked about %v", owners.asked)
+	}
+	owners.asked = nil
+	if status, body := e.DoHeader(t, http.MethodPost, "/mcp", `{}`, nil, "Authorization", "Bearer "+secret, "X-Forwarded-For", "100.64.0.9"); status != http.StatusTeapot ||
+		strings.Join(owners.asked, ",") != "127.0.0.1" {
+		t.Fatalf("with X-Forwarded-For from no trusted edge: %d %s, asked about %v", status, body, owners.asked)
+	}
+	owners.owner = "dave@example.com"
+	s.refused("/mcp", secret, http.StatusForbidden, notOwners, "")
+	owners.owner, owners.err = "", errors.New("tailnet: ci. is a tagged device")
+	s.refused("/mcp", secret, http.StatusForbidden, notOwners, "")
+	owners.err = errors.New("tailnet: not joined")
+	s.refused("/mcp", secret, http.StatusForbidden, notOwners, "")
+	owners.owner, owners.err = "carol@example.com", nil
+	if again := s.forwarded("/mcp", secret); again != access {
+		t.Fatalf("the owner's device got %q, not the cached %q", again, access)
+	}
+	if n := e.Count(t, `SELECT count(*) FROM proxy_token WHERE kind = 'MCP_ACCESS'`); n != 1 {
+		t.Fatalf("%d access tokens", n)
+	}
+}
+
+// Under PM_PAT_TAILNET_OWNER a listener without owners, the public one, refuses every PAT.
+func TestPATMCPSwapTailnetOwnerOffTheTailnet(t *testing.T) {
+	settings := patSettings()
+	settings.PATTailnetOwner = true
+	e := routetest.SetupConfig(t, routetest.Config{Settings: settings})
+	_, secret := insertPAT(t, e, "carol@example.com", "mcp:read", time.Hour)
+	(&swapCheck{t, e}).refused("/mcp", secret, http.StatusForbidden, notOwners, "")
+	if n := e.Count(t, `SELECT count(*) FROM proxy_token WHERE kind = 'MCP_ACCESS'`); n != 0 {
+		t.Fatalf("minted %d access tokens off the tailnet", n)
+	}
+}
+
 // A PAT is no wire bearer, not even one carrying a wire scope.
 func TestPATIsNoWireBearer(t *testing.T) {
 	e := routetest.SetupConfig(t, routetest.Config{Settings: patSettings()})
@@ -372,7 +430,7 @@ func TestPATMCPSwapForgetsARejectedAccessToken(t *testing.T) {
 		if reject {
 			w.WriteHeader(http.StatusUnauthorized)
 		}
-	}), e.St.Pool, *patSettings(), front.TrustedEdges{})
+	}), e.St.Pool, *patSettings(), front.TrustedEdges{}, nil)
 	call := func() {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -400,7 +458,7 @@ func TestPATMCPSwapUnderNarrowedScopes(t *testing.T) {
 		var forwarded string
 		h := tokens.MCP(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			forwarded = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		}), e.St.Pool, settings, front.TrustedEdges{})
+		}), e.St.Pool, settings, front.TrustedEdges{}, nil)
 		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 		req.Header.Set("Authorization", "Bearer "+pat.Token)
 		rec := httptest.NewRecorder()
@@ -445,7 +503,7 @@ func TestPATCarriesOnlyItsOwnScopes(t *testing.T) {
 	var forwarded string
 	h := tokens.MCP(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		forwarded = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	}), e.St.Pool, *patSettings(), front.TrustedEdges{})
+	}), e.St.Pool, *patSettings(), front.TrustedEdges{}, nil)
 	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 	req.Header.Set("Authorization", "Bearer "+pat.Token)
 	h.ServeHTTP(httptest.NewRecorder(), req)

@@ -332,8 +332,8 @@ func TestParsePATSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := cfg.Session; s.PATScopes != nil || s.PATMaxTTL != 30*24*3600 {
-		t.Errorf("defaults: scopes %v, max ttl %d", s.PATScopes, s.PATMaxTTL)
+	if s := cfg.Session; s.PATScopes != nil || s.PATMaxTTL != 30*24*3600 || s.PATTailnetOwner {
+		t.Errorf("defaults: scopes %v, max ttl %d, tailnet owner %v", s.PATScopes, s.PATMaxTTL, s.PATTailnetOwner)
 	}
 
 	t.Setenv("PM_PAT_SCOPES", " mcp:read,,mcp:query,mcp:read")
@@ -343,6 +343,30 @@ func TestParsePATSettings(t *testing.T) {
 	}
 	if s := cfg.Session; !slices.Equal(s.PATScopes, []string{"mcp:query", "mcp:read"}) || s.PATMaxTTL != 5400 {
 		t.Errorf("from env: scopes %v, max ttl %d", s.PATScopes, s.PATMaxTTL)
+	}
+}
+
+// PM_PAT_TAILNET_OWNER is on by default but takes effect only in tailnet mode.
+func TestPATTailnetOwnerNeedsTailnetMode(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"--pat-tailnet-owner"}, false},
+		{[]string{"--tailnet-auth-key=k"}, true},
+		{[]string{"--no-pat-tailnet-owner", "--tailnet-auth-key=k"}, false},
+	} {
+		cfg, err := settle(parseConfig(t, tc.args...))
+		if err != nil || cfg.Session.PATTailnetOwner != tc.want {
+			t.Errorf("%v: tailnet owner %v %v, want %v", tc.args, cfg.Session.PATTailnetOwner, err, tc.want)
+		}
+	}
+
+	t.Setenv("PM_PAT_TAILNET_OWNER", "false")
+	t.Setenv("PM_TAILNET_AUTH_KEY", "k")
+	if cfg, err := settle(parseConfig(t)); err != nil || cfg.Session.PATTailnetOwner {
+		t.Errorf("PM_PAT_TAILNET_OWNER=false in tailnet mode: tailnet owner %v %v", cfg.Session.PATTailnetOwner, err)
 	}
 }
 

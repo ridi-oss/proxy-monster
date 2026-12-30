@@ -346,6 +346,40 @@ scopes last 1 hour by default (`PM_ELEVATED_SCOPE_TTL`); `pmon status` shows
 when, and once they lapse prints the `pmon login --scopes …` that gets them
 back. A scope is a ceiling: it never grants what your roles do not.
 
+### Personal access tokens
+
+A personal access token (PAT, `pmp_…`) lets an agent that cannot open a browser
+or run pmon, such as a scheduled job, call `/mcp` as you. A server offers PATs
+only if its admin turned them on.
+
+On the **Access** page, generate a token of type **Personal access token** and
+choose its scopes: **Read** (`mcp:read`), **Run queries** (`mcp:query`), and any
+others the server allows. Copy the token then: it is shown once. The MCP client
+sends it as a bearer header:
+
+```sh
+claude mcp add --transport http pmon-acme https://pm.example.com/mcp \
+  --header "Authorization: Bearer pmp_…"
+```
+
+- A PAT carries the scopes you chose, under your roles. Scopes beyond `mcp:read`
+  and `mcp:query` let the agent change things for the token's whole life, so
+  choose them only when it needs them.
+- It lasts at most the server's limit, 30 days by default. Generate a new one
+  when it expires.
+- It works for MCP only, not as a database password.
+- Revoke it on the **Access** page; its next request is refused. Treat it like a
+  password until then.
+
+A `401` from `/mcp` means the PAT is wrong, expired, or revoked, or its owner
+was deactivated. A `403` means one of:
+
+- `token.pat_not_for_mcp`: the PAT carries no MCP scope the server allows.
+- `token.pat_device_not_owned`: the server requires your own tailnet device, and
+  the request came from another device or not over the tailnet.
+- `mcp.invalid_host` or `mcp.invalid_origin`: `/mcp` rejects the request's
+  `Host` or `Origin` header.
+
 ## SQL from a GitHub pull request: when a run fails
 
 When your team files SQL from pull requests
@@ -380,7 +414,8 @@ expired. Through pmon, run `pmon status`, then `pmon login`.
 or `reauth: REQUIRED` means run `pmon login`. Nothing else changes.
 
 **`The OAuth token does not include the required scope: mcp:approvals:write.`**
-The agent's login lacks that scope. Log in again with `--scopes` (§6).
+The agent's login lacks that scope. Log in again with `--scopes` (§6); for a
+personal access token, generate a new one with that scope.
 
 **Which server, and which version?** `GET <server>/api/instance` answers without
 signing in, with the instance name, the server version, the MCP URL, and the
@@ -398,7 +433,7 @@ off. Ask before scripting a migration through the proxy.
 | --- | --- |
 | **Query** | SQL editor, schema tree, per-query decision, history |
 | **Workflows** | Approval and access requests — yours and ones awaiting you; active grants |
-| **Access** | Connection tokens for connecting without pmon |
+| **Access** | Connection tokens for connecting without pmon; personal access tokens |
 | **Audit** | Every decision, with the reason a query was denied |
 | **Admin** | Datasources, policies, users, groups (admins only) |
 | Identity menu → **Connect an agent** | MCP setup |

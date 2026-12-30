@@ -172,6 +172,27 @@ configured per proxy under `PM_TARGET_*`.
 - `PM_ELEVATED_SCOPE_TTL` — _optional_. How long a pmon login's scopes beyond
   `mcp:read` and `mcp:query` last after its browser approval (seconds, clamped
   to 60–86400). Default `3600`.
+- `PM_PAT_SCOPES` — _optional_. The scopes a personal access token (PAT) may
+  carry, as a comma-separated list of MCP scopes: a person generates a PAT in
+  the console and an agent sends it to `/mcp`
+  ([docs/auth-model.md](./docs/auth-model.md#personal-access-tokens)). Scopes
+  beyond `mcp:read` and `mcp:query` let an agent change things for the token's
+  whole life; with `mcp:tokens` it can mint wire tokens that outlive the PAT's
+  revocation. An unknown scope fails startup. Default empty, which offers no
+  PATs. Needs `PM_MCP_RESOURCE`. Example: `mcp:read,mcp:query`
+- `PM_PAT_MAX_TTL` — _optional_. Longest lifetime of a PAT, as a duration such
+  as `720h` or bare seconds. Default `720h` (30 days).
+- `PM_PAT_TAILNET_OWNER` — _optional_. Default `true`: accept a PAT only from a
+  tailnet device owned by the PAT's owner. `cp-go` asks Tailscale who holds the
+  requester's address and compares that user with the token's principal,
+  ignoring case. Tagged devices, other people's devices, addresses outside the
+  tailnet, and failed lookups are refused. While it is in effect, a PAT works
+  only over `cp-go`'s own tailnet listener; the public port refuses PATs,
+  because only the tailnet listener's requester address is attested by
+  Tailscale. It takes effect only in tailnet mode (`PM_TAILNET_*`); without
+  tailnet mode, a PAT works from any address that reaches `/mcp`. `false` turns
+  it off in tailnet mode too. Where it is not in effect, a leaked PAT is usable
+  from anywhere until it expires or is revoked.
 - `PM_SCIM_TOKEN` — _optional_. SCIM provisioning bearer (OIDC just-in-time is
   the default).
 - `PM_SLACK_BOT_TOKEN` / `PM_SLACK_APP_TOKEN` — _optional_. Slack notifications

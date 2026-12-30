@@ -346,6 +346,47 @@ revoking that consent (`DELETE /oauth/consents/{id}`; `GET` lists them) revokes
 its tokens and ends the pmon logins that used it. The console has no page for
 it.
 
+### Personal access tokens
+
+A personal access token (PAT) is a long-lived bearer for `/mcp`, for agents that
+cannot sign in. PATs are off until the control plane is configured with:
+
+- `PM_PAT_SCOPES=mcp:read,mcp:query` — the scopes a PAT may carry; empty offers
+  no PATs. Adding scopes beyond these two lets an agent change things for the
+  token's whole life. With `mcp:tokens`, a PAT can mint wire tokens that keep
+  working after the PAT is revoked, until they expire.
+- `PM_PAT_MAX_TTL` — the longest lifetime, `720h` (30 days) by default.
+- `PM_PAT_TAILNET_OWNER` — on by default: accepts a PAT only from a tailnet
+  device its owner owns, so a copied token is useless elsewhere. A PAT then
+  works only over `cp-go`'s own tailnet listener; the public port refuses PATs,
+  because only the tailnet listener's requester address is attested by
+  Tailscale. Tagged devices are refused, so it rules out CI runners and servers
+  on tagged nodes, and principals must match the tailnet's user names. It takes
+  effect only when the console is on a tailnet (`PM_TAILNET_*`); without that, a
+  PAT works from any address that reaches `/mcp`. Set
+  `PM_PAT_TAILNET_OWNER=false` to accept PATs from any address in tailnet mode
+  too.
+
+[INSTALL.md](../../INSTALL.md) has the details. Each person generates their own
+PAT in the console and chooses its scopes from that list. Cedar decides every
+call under their live roles.
+
+To stop people generating them, forbid the mint, for everyone or for a role:
+
+```cedar
+forbid (principal, action == Action::"token.mint", resource)
+when { resource has kind && resource.kind == "PAT" };
+```
+
+This blocks new PATs only. Existing ones work until they expire or are revoked;
+removing a scope from `PM_PAT_SCOPES` takes it from existing PATs too, and
+emptying the list refuses all of them.
+
+An admin can list another person's tokens (`GET /api/tokens?principal=…`) and
+revoke one (`DELETE /api/tokens/{id}`). Deactivating a user through SCIM or
+**Admin → Users** revokes theirs. Removing someone at the IdP alone does not:
+without SCIM, deactivate them here too, or their PAT lasts until it expires.
+
 ## FAQ
 
 **Why do error messages differ through the proxy?**

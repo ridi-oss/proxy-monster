@@ -219,6 +219,38 @@ JWT for a control-plane bearer token at `POST /api/workload/token` with body
   `event_name`, and `actor` claims as optional attributes; other claims are
   dropped. A Workload is a principal only for `task.request`.
 
+## Personal access tokens
+
+A PAT (`pmp_`, `proxy_token` kind `PAT`) is a long-lived token a person
+generates in the console for an agent to call `/mcp` with. It carries MCP
+scopes, from those `PM_PAT_SCOPES` allows; with that empty, PATs are off. A PAT
+is not a wire credential.
+
+- **Mint.** `POST /api/tokens` with
+  `{"kind":"PAT","scopes":["mcp:read","mcp:query"]}`, under Cedar `token.mint`
+  on a `Token` of kind `PAT` owned by the caller. `scopes` is required, and each
+  one must be in `PM_PAT_SCOPES`. The lifetime is at most `PM_PAT_MAX_TTL`
+  (default 30 days). The secret is returned once and stored as a SHA-256 hash.
+- **Use.** `/mcp` accepts only MCP access tokens, so `cp-go` exchanges a PAT
+  sent as a bearer for a short-lived one and forwards the request with it. The
+  access token carries the PAT's scopes that the server still allows, so
+  narrowing `PM_PAT_SCOPES` narrows existing PATs. It is tied to the PAT: it
+  never outlives it and never leaves the server. An unknown, expired, or revoked
+  PAT, or one whose owner is deactivated, answers 401; a PAT left with no
+  allowed MCP scope answers 403.
+- **Network binding.** With `PM_PAT_TAILNET_OWNER=true`, the requester address
+  must belong to an untagged tailnet device whose user is the PAT's principal,
+  or the request answers 403. A PAT works only over `cp-go`'s own tailnet
+  listener, the one whose requester address Tailscale attests; the public port
+  refuses PATs.
+- **Revocation.** Revoking a PAT revokes its access tokens in the same
+  transaction. Deprovisioning (SCIM or local admin) revokes it with the
+  principal's other tokens; the IdP liveness sweep does not, since a PAT belongs
+  to no session. The exchange records a consent for the client `pat`; revoking
+  that consent does not revoke the PAT.
+- **Audit.** `auth.token.mint` at creation and `auth.token.pat_mcp_access` when
+  an access token is minted from one.
+
 ## SCIM 2.0 provisioning — IdP → local directory (opt-in)
 
 SCIM is off by default. Until `PM_SCIM_TOKEN` is configured every SCIM route
@@ -263,6 +295,8 @@ the directory on its own. Setting the token turns SCIM on.
 - Wire tokens (`proxy_token`): SHA-256-hashed, always expiring, `SESSION`
   (daemon) / `USER` (paste). Minted from a web session or from device-auth. The
   proxy validates → principal.
+- [Personal access tokens](#personal-access-tokens) share the table, kind `PAT`,
+  and authenticate `/mcp` only.
 - No roles in tokens/sessions for authz — `RoleResolver` resolves server-side.
   The `roles` field on a session/token is ignored by the decision path.
 
@@ -300,9 +334,9 @@ the directory on its own. Setting the token turns SCIM on.
   config.
 - Deprovisioning propagates two ways: (push) SCIM `active=false` / group removal
   → `RoleResolver` returns nothing next decision + revoke that principal's
-  active wire tokens and JIT grants; (pull) the daemon's in-window IdP liveness
-  check cuts a live CLI session mid-window even without a SCIM push. Neither
-  waits for expiry.
+  active wire tokens, PATs, and JIT grants; (pull) the daemon's in-window IdP
+  liveness check cuts a live CLI session mid-window even without a SCIM push.
+  Neither waits for expiry.
 - SCIM endpoint: bearer-token auth, constant-time compare, TLS-only; reject over
   plaintext.
 

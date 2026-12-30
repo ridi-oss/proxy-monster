@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+
+	"github.com/aws/smithy-go/middleware"
 )
 
 // Glue reports some table parameters as JSON null, which the SDK's map<string,string> decoder rejects
 // outright. The provider never reads those values, so drop them before the SDK sees the response.
+// The operation comes from the SDK's request context, not the wire: REST-JSON requests carry no X-Amz-Target.
 type metadataTransport struct{ next http.RoundTripper }
 
 func (t metadataTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -16,8 +19,8 @@ func (t metadataTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if err != nil || response.StatusCode != http.StatusOK {
 		return response, err
 	}
-	switch request.Header.Get("X-Amz-Target") {
-	case "AmazonAthena.ListTableMetadata", "AmazonAthena.GetTableMetadata", "AmazonAthena.ListDatabases", "AmazonAthena.GetDatabase":
+	switch middleware.GetOperationName(request.Context()) {
+	case "ListTableMetadata", "GetTableMetadata", "ListDatabases", "GetDatabase":
 	default:
 		return response, nil
 	}

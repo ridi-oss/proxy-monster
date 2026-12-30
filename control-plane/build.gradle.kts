@@ -13,7 +13,7 @@ val flywayVersion = "13.15.0"
 val testcontainersVersion = "1.21.4"
 // 0.10.0 is the last official kotlin-sdk line built on Ktor 3.2.x (3.2.3); newer releases require
 // Ktor 3.3/3.4. It provides the official stateless Streamable HTTP server/client and structured tools.
-val mcpVersion = "0.16.0"
+val mcpVersion = "0.17.0"
 // Cedar (cedar-policy/cedar-java) — the authz decision engine (docs/authz-model.md). The plain jar
 // ships no native lib; the "uber" classifier bundles the JNI natives for macOS/Linux/Windows
 // (x86_64 + aarch64), verified empirically to load on macOS aarch64 (Apple Silicon dev machines).

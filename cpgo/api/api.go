@@ -113,6 +113,9 @@ var (
 	CodeInvalidToken          = Code{"common.invalid_token", http.StatusUnauthorized}
 	CodeWorkloadNotConfigured = Code{"workload.not_configured", http.StatusNotFound}
 	CodeIssuerNotTrusted      = Code{"workload.issuer_not_trusted", http.StatusUnauthorized}
+	CodePATDisabled           = Code{"token.pat_disabled", http.StatusForbidden}
+	CodePATScopesRequired     = Code{"token.pat_scopes_required", http.StatusBadRequest}
+	CodePATScopeNotAllowed    = Code{"token.pat_scope_not_allowed", http.StatusBadRequest}
 )
 
 // WriteError writes an ApiError; kv is its params as alternating keys and values, kept in that order.

@@ -1,5 +1,5 @@
-// Package tokens serves the wire-token routes: the daemon's SESSION token and the USER tokens a person
-// generates, lists and revokes.
+// Package tokens serves the token routes: the daemon's SESSION token, and the USER tokens and personal
+// access tokens (PATs) a person generates, lists and revokes.
 package tokens
 
 import (
@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,18 +20,27 @@ import (
 	"github.com/ridi-oss/proxy-monster/cpgo/api"
 	"github.com/ridi-oss/proxy-monster/cpgo/audit"
 	"github.com/ridi-oss/proxy-monster/cpgo/bridge"
+	"github.com/ridi-oss/proxy-monster/cpgo/session"
 	"github.com/ridi-oss/proxy-monster/cpgo/store/db"
 )
 
 func Register(mux *http.ServeMux, pool *pgxpool.Pool, gate api.Gate) {
-	tk := tokens{pool: pool, authz: gate.Authz}
+	tk := tokens{pool: pool, authz: gate.Authz, settings: gate.Sessions.Settings()}
 	mux.HandleFunc("POST /api/wire-tokens", gate.RequireAPI(api.Serve(tk.mintSession)))
 	mux.HandleFunc("GET /api/tokens", gate.RequireAPI(api.Serve(tk.list)))
+	mux.HandleFunc("GET /api/tokens/settings", gate.RequireAPI(api.Serve(tk.patSettings)))
 	mux.HandleFunc("POST /api/tokens", gate.RequireAPI(api.Serve(tk.mintUser)))
 	mux.HandleFunc("DELETE /api/tokens/{id}", gate.RequireAPIElse(api.Serve(api.WithID(tk.unauthenticatedRevoke)), api.Serve(api.WithID(tk.revoke))))
 }
 
-// Every wire token expires; a requested lifetime is clamped into [TokenMinTTL, TokenMaxTTL].
+// patPrefix starts every personal access token's secret.
+const patPrefix = "pmp_"
+
+// PATFamily is the refresh family of the MCP access tokens personal access token id was swapped for.
+func PATFamily(id int64) string { return "pat:" + strconv.FormatInt(id, 10) }
+
+// Every wire token expires; a requested lifetime is clamped into [TokenMinTTL, TokenMaxTTL], a personal
+// access token's into [TokenMinTTL, PM_PAT_MAX_TTL].
 const (
 	TokenMinTTL     = 60
 	TokenMaxTTL     = 24 * 3600
@@ -38,39 +48,49 @@ const (
 	userTokenTTL    = 3600
 )
 
-// wireToken is Kotlin's WireTokenInfo: a token row without its secret.
+// wireToken is Kotlin's WireTokenInfo: a token row without its secret, plus a PAT's scopes.
 type wireToken struct {
-	ID         int64   `json:"id"`
-	Kind       string  `json:"kind"`
-	Principal  string  `json:"principal"`
-	Name       *string `json:"name,omitempty"`
-	CreatedAt  string  `json:"createdAt"`
-	ExpiresAt  string  `json:"expiresAt"`
-	RevokedAt  *string `json:"revokedAt,omitempty"`
-	LastUsedAt *string `json:"lastUsedAt,omitempty"`
+	ID         int64    `json:"id"`
+	Kind       string   `json:"kind"`
+	Principal  string   `json:"principal"`
+	Name       *string  `json:"name,omitempty"`
+	CreatedAt  string   `json:"createdAt"`
+	ExpiresAt  string   `json:"expiresAt"`
+	RevokedAt  *string  `json:"revokedAt,omitempty"`
+	LastUsedAt *string  `json:"lastUsedAt,omitempty"`
+	Scopes     []string `json:"scopes,omitempty"`
 }
 
-// IssuedToken is Kotlin's IssuedToken: the secret, shown once.
+// IssuedToken is Kotlin's IssuedToken: the secret, shown once, plus a PAT's scopes.
 type IssuedToken struct {
-	Token     string  `json:"token"`
-	ID        int64   `json:"id"`
-	Kind      string  `json:"kind"`
-	Name      *string `json:"name,omitempty"`
-	ExpiresAt string  `json:"expiresAt"`
+	Token     string   `json:"token"`
+	ID        int64    `json:"id"`
+	Kind      string   `json:"kind"`
+	Name      *string  `json:"name,omitempty"`
+	ExpiresAt string   `json:"expiresAt"`
+	Scopes    []string `json:"scopes,omitempty"`
 }
 
 func toWireToken(r db.WireTokensRow) wireToken {
-	return wireToken{ID: r.ID, Kind: r.Kind, Principal: r.Principal, Name: r.Name, CreatedAt: api.JavaInstant(r.CreatedAt),
+	tok := wireToken{ID: r.ID, Kind: r.Kind, Principal: r.Principal, Name: r.Name, CreatedAt: api.JavaInstant(r.CreatedAt),
 		ExpiresAt: api.JavaInstant(r.ExpiresAt), RevokedAt: api.OptInstant(r.RevokedAt), LastUsedAt: api.OptInstant(r.LastUsedAt)}
+	if r.Kind == "PAT" && r.Scope != nil {
+		tok.Scopes = strings.Fields(*r.Scope)
+	}
+	return tok
 }
 
 type tokens struct {
-	pool  *pgxpool.Pool
-	authz api.Authorizer
+	pool     *pgxpool.Pool
+	authz    api.Authorizer
+	settings session.Settings
 }
 
-// tokenActor is the caller, never the token's owner, on the wire channel.
-func tokenActor(ctx context.Context) audit.Actor {
+// tokenActor is the caller, never the token's owner: on the console channel for a PAT, else on the wire channel.
+func tokenActor(ctx context.Context, kind string) audit.Actor {
+	if kind == "PAT" {
+		return api.ActorOf(ctx)
+	}
 	return audit.Actor{Principal: api.Principal(ctx), ClientAddr: api.RequesterIP(ctx), Channel: "wire"}
 }
 
@@ -96,10 +116,15 @@ func decode(r *http.Request, v any) error {
 
 // mint issues a token of kind for the caller, unless the caller is deprovisioned. The check and the insert
 // share the principal's advisory lock with every credential teardown, so neither can slip between the two.
-func (t tokens) mint(w http.ResponseWriter, r *http.Request, status int, kind string, name *string, ttl int64) error {
+// scope is a PAT's, canonical; empty for any other kind.
+func (t tokens) mint(w http.ResponseWriter, r *http.Request, status int, kind string, name *string, ttl int64, scope string) error {
 	ctx := r.Context()
 	principal := api.Principal(ctx)
-	ttl = min(max(ttl, TokenMinTTL), TokenMaxTTL)
+	maxTTL := int64(TokenMaxTTL)
+	if kind == "PAT" {
+		maxTTL = t.settings.PATMaxTTL
+	}
+	ttl = min(max(ttl, TokenMinTTL), maxTTL)
 	var out IssuedToken
 	err := pgx.BeginFunc(ctx, t.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
@@ -113,18 +138,31 @@ func (t tokens) mint(w http.ResponseWriter, r *http.Request, status int, kind st
 		if deactivated {
 			return api.CodeDeprovisioned.Err()
 		}
-		prefix := "pmk_"
-		if kind == "SESSION" {
-			prefix = "pmt_"
+		var minted db.MintTokenRow
+		var token, statement string
+		switch kind {
+		case "PAT":
+			var hash string
+			token, hash = NewSecret(patPrefix)
+			var row db.MintPATRow
+			row, err = q.MintPAT(ctx, db.MintPATParams{TokenHash: hash, Principal: principal, Name: name, Scope: &scope, Ttl: ttl})
+			minted, statement = db.MintTokenRow(row), "Minted PAT personal access token"
+			out.Scopes = strings.Fields(scope)
+		default:
+			prefix := "pmk_"
+			if kind == "SESSION" {
+				prefix = "pmt_"
+			}
+			var hash string
+			token, hash = NewSecret(prefix)
+			minted, err = q.MintToken(ctx, db.MintTokenParams{TokenHash: hash, Kind: kind, Principal: principal, Name: name, Ttl: ttl})
+			statement = "Minted " + kind + " wire token"
 		}
-		token, hash := NewSecret(prefix)
-		minted, err := q.MintToken(ctx, db.MintTokenParams{TokenHash: hash, Kind: kind, Principal: principal, Name: name, Ttl: ttl})
 		if err != nil {
 			return err
 		}
-		out = IssuedToken{Token: token, ID: minted.ID, Kind: kind, Name: name, ExpiresAt: api.JavaInstant(minted.ExpiresAt)}
-		return audit.Auth(ctx, tx, tokenActor(ctx), "auth.token.mint", audit.Entity("Token", strconv.FormatInt(out.ID, 10)),
-			"Minted "+kind+" wire token")
+		out.Token, out.ID, out.Kind, out.Name, out.ExpiresAt = token, minted.ID, kind, name, api.JavaInstant(minted.ExpiresAt)
+		return audit.Auth(ctx, tx, tokenActor(ctx, kind), "auth.token.mint", audit.Entity("Token", strconv.FormatInt(out.ID, 10)), statement)
 	})
 	if err != nil {
 		return err
@@ -157,32 +195,79 @@ func (t tokens) mintSession(w http.ResponseWriter, r *http.Request) error {
 	if in.TTLSeconds != nil {
 		ttl = *in.TTLSeconds
 	}
-	return t.mint(w, r, http.StatusOK, "SESSION", nil, ttl)
+	return t.mint(w, r, http.StatusOK, "SESSION", nil, ttl, "")
 }
 
-// mintUser is a generated USER token, the password a client pastes or pmon injects.
+// mintUser is a generated token: by default a USER token, the password a client pastes or pmon injects; with
+// kind PAT a personal access token.
 func (t tokens) mintUser(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Kind       *string  `json:"kind"`
+		Name       *string  `json:"name"`
+		TTLSeconds *int64   `json:"ttlSeconds"`
+		Scopes     []string `json:"scopes"`
+	}
+	// A USER mint is authorized before its body is read, so a body that does not decode is still a USER mint.
+	decodeErr := decode(r, &in)
+	if in.Name != nil && strings.TrimSpace(*in.Name) == "" {
+		in.Name = nil
+	}
+	if decodeErr == nil && in.Kind != nil && *in.Kind == "PAT" {
+		return t.mintPAT(w, r, in.Name, in.TTLSeconds, in.Scopes)
+	}
 	if err := t.authorize(r.Context(), "token.mint", api.Principal(r.Context()), "USER"); err != nil {
 		return err
 	}
-	var in struct {
-		Name       *string `json:"name"`
-		TTLSeconds *int64  `json:"ttlSeconds"`
+	if decodeErr != nil {
+		return decodeErr
 	}
-	if err := decode(r, &in); err != nil {
-		return err
+	if in.Kind != nil && *in.Kind != "USER" {
+		return api.CodeInvalidValue.Err("field", "kind")
 	}
 	ttl := int64(userTokenTTL)
 	if in.TTLSeconds != nil {
 		ttl = *in.TTLSeconds
 	}
-	if in.Name != nil && strings.TrimSpace(*in.Name) == "" {
-		in.Name = nil
-	}
-	return t.mint(w, r, http.StatusCreated, "USER", in.Name, ttl)
+	return t.mint(w, r, http.StatusCreated, "USER", in.Name, ttl, "")
 }
 
-// list is the SESSION and USER tokens of ?principal (the caller by default), under token.list on that owner.
+// mintPAT is a personal access token with scopes this server offers, lasting PM_PAT_MAX_TTL by default.
+func (t tokens) mintPAT(w http.ResponseWriter, r *http.Request, name *string, ttlSeconds *int64, scopes []string) error {
+	if len(t.settings.PATScopes) == 0 {
+		return api.CodePATDisabled.Err()
+	}
+	if err := t.authorize(r.Context(), "token.mint", api.Principal(r.Context()), "PAT"); err != nil {
+		return err
+	}
+	if len(scopes) == 0 {
+		return api.CodePATScopesRequired.Err()
+	}
+	for _, s := range scopes {
+		if !slices.Contains(t.settings.PATScopes, s) {
+			return api.CodePATScopeNotAllowed.Err("scope", s)
+		}
+	}
+	ttl := t.settings.PATMaxTTL
+	if ttlSeconds != nil {
+		ttl = *ttlSeconds
+	}
+	return t.mint(w, r, http.StatusCreated, "PAT", name, ttl, session.CanonicalScopes(scopes))
+}
+
+// patSettings is what the console offers when generating a personal access token.
+func (t tokens) patSettings(w http.ResponseWriter, _ *http.Request) error {
+	type pat struct {
+		Scopes        []string `json:"scopes"`
+		MaxTTLSeconds int64    `json:"maxTtlSeconds"`
+		TailnetOwner  bool     `json:"tailnetOwner"`
+	}
+	api.WriteJSON(w, http.StatusOK, struct {
+		PAT pat `json:"pat"`
+	}{pat{api.NonNil(t.settings.PATScopes), t.settings.PATMaxTTL, t.settings.PATTailnetOwner}})
+	return nil
+}
+
+// list is the SESSION, USER and PAT tokens of ?principal (the caller by default), under token.list on that owner.
 func (t tokens) list(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	owner := api.Principal(ctx)
@@ -216,7 +301,8 @@ func (t tokens) unauthenticatedRevoke(_ http.ResponseWriter, r *http.Request, id
 	return api.CodeUnauthenticated.Err()
 }
 
-// revoke is token.revoke on the token's real owner and kind; the actor is the caller.
+// revoke is token.revoke on the token's real owner and kind; the actor is the caller. A PAT takes the MCP
+// access tokens it was swapped for with it.
 func (t tokens) revoke(w http.ResponseWriter, r *http.Request, id int64) error {
 	ctx := r.Context()
 	tok, err := t.get(ctx, id)
@@ -226,15 +312,30 @@ func (t tokens) revoke(w http.ResponseWriter, r *http.Request, id int64) error {
 	if err := t.authorize(ctx, "token.revoke", tok.Principal, tok.Kind); err != nil {
 		return err
 	}
+	pat := tok.Kind == "PAT"
 	return api.Mutate(t.pool, w, r, http.StatusNoContent, func(ctx context.Context, tx pgx.Tx, _ audit.Actor) (any, error) {
-		n, err := db.New(tx).RevokeWireToken(ctx, db.RevokeWireTokenParams{ID: id, Principal: tok.Principal})
+		q := db.New(tx)
+		// The /mcp swap mints under this lock, so no access token can join the family after it is revoked.
+		if pat {
+			if err := q.LockPrincipal(ctx, tok.Principal); err != nil {
+				return nil, err
+			}
+		}
+		n, err := q.RevokeWireToken(ctx, db.RevokeWireTokenParams{ID: id, Principal: tok.Principal})
 		if err != nil {
 			return nil, err
 		}
 		if n == 0 {
 			return nil, api.NotFound("token")
 		}
-		return nil, audit.Auth(ctx, tx, tokenActor(ctx), "auth.token.revoke", audit.Entity("Token", strconv.FormatInt(id, 10)),
-			"Revoked "+tok.Kind+" wire token owned by "+tok.Principal)
+		statement := "Revoked " + tok.Kind + " wire token owned by " + tok.Principal
+		if pat {
+			family := PATFamily(id)
+			if _, err := q.RevokeTokenFamily(ctx, &family); err != nil {
+				return nil, err
+			}
+			statement = "Revoked PAT personal access token owned by " + tok.Principal
+		}
+		return nil, audit.Auth(ctx, tx, tokenActor(ctx, tok.Kind), "auth.token.revoke", audit.Entity("Token", strconv.FormatInt(id, 10)), statement)
 	})
 }

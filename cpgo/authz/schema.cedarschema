@@ -121,9 +121,10 @@ entity AccessGrant in [Datasource, Role] = {
 };
 
 // A wire/personal-access token being minted or managed (`proxy_token` row). `owner` is the principal
-// it authenticates as; `kind` (SESSION | USER | EDITOR | APPROVER_EXEC) lets a policy permit short
-// sessions but forbid long-lived PATs. It is OPTIONAL — absent for operations not tied to one token
-// (e.g. listing) — so a kind-scoped policy must guard it (`resource has kind && resource.kind == "USER"`).
+// it authenticates as; `kind` (SESSION | USER | EDITOR | APPROVER_EXEC | PAT) lets a policy permit
+// short sessions but forbid long-lived personal access tokens. It is OPTIONAL — absent for operations
+// not tied to one token (e.g. listing) — so a kind-scoped policy must guard it
+// (`resource has kind && resource.kind == "USER"`).
 entity Token = {
     owner: User,
     kind?: String,

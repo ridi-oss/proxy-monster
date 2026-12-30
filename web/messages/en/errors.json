@@ -128,5 +128,12 @@
   "workload": {
     "not_configured": "CI token exchange is not configured on this server.",
     "issuer_not_trusted": "The token's issuer is not trusted."
+  },
+  "token": {
+    "pat_disabled": "Personal access tokens are not enabled on this server.",
+    "pat_scopes_required": "Choose at least one scope for the personal access token.",
+    "pat_scope_not_allowed": "Personal access tokens cannot carry the scope {scope} on this server.",
+    "pat_not_for_mcp": "This personal access token cannot be used for MCP.",
+    "pat_device_not_owned": "This personal access token works only from a tailnet device its owner owns."
   }
 }

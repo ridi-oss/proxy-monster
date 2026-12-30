@@ -240,6 +240,14 @@ The login's TTL is the wire-token lifetime it was minted for
 `auth.session.mcp_token` on the `pmon` channel, naming the token id, never the
 token.
 
+### Personal access tokens
+
+A client can also send a
+[personal access token](./auth-model.md#personal-access-tokens) as the `/mcp`
+bearer. `cp-go` exchanges it for an `MCP_ACCESS` token with client id `pat`,
+carrying the PAT's scopes that `PM_PAT_SCOPES` still allows, so `/mcp` treats it
+like any other.
+
 ### Scopes (consent ceilings, not permissions)
 
 Coarse, human-legible scopes that map 1:1 to the existing `AuthzAction`

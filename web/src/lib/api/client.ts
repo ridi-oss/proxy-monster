@@ -54,6 +54,7 @@ import type {
   SessionStatus,
   TableDetail,
   TestResult,
+  TokenSettings,
   WireTokenInfo,
 } from './types';
 
@@ -640,9 +641,14 @@ export function getTokens(): Promise<WireTokenInfo[]> {
   return request<WireTokenInfo[]>('/api/tokens');
 }
 
-/** POST /api/tokens — generate a managed (USER) expiring token; the plaintext is returned once. */
+/** POST /api/tokens — generate an expiring token (USER or PAT); the plaintext is returned once. */
 export function createToken(input: CreateTokenInput): Promise<IssuedToken> {
   return request<IssuedToken>('/api/tokens', { method: 'POST', body: JSON.stringify(input) });
+}
+
+/** GET /api/tokens/settings — which token kinds beyond USER this server offers. */
+export function getTokenSettings(): Promise<TokenSettings> {
+  return request<TokenSettings>('/api/tokens/settings');
 }
 
 /** DELETE /api/tokens/{id} — revoke a token. */

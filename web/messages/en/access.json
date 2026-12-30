@@ -28,7 +28,8 @@
   },
   "kind": {
     "broker": "broker",
-    "connect": "connect"
+    "connect": "connect",
+    "pat": "personal"
   },
   "name": {
     "daemonSession": "daemon session",

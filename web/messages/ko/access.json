@@ -28,7 +28,8 @@
   },
   "kind": {
     "broker": "브로커",
-    "connect": "연결"
+    "connect": "연결",
+    "pat": "개인"
   },
   "name": {
     "daemonSession": "데몬 세션",

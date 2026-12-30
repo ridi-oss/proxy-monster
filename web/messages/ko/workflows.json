@@ -66,7 +66,13 @@
     "h1": "1시간",
     "h6": "6시간",
     "h12": "12시간",
-    "h24Max": "24시간 (최대)"
+    "h24Max": "24시간 (최대)",
+    "d1": "1일",
+    "d7": "7일",
+    "d30": "30일",
+    "capDays": "{count}일 (최대)",
+    "capHours": "{count}시간 (최대)",
+    "capMinutes": "{count}분 (최대)"
   },
   "relativeTime": {
     "justNow": "방금 전",
@@ -239,7 +245,35 @@
     "warning": "이 토큰은 연결 비밀번호입니다. 이 토큰을 가진 사람은 누구나 만료 전까지 본인(본인의 역할)으로 연결할 수 있습니다. 다시 표시되지 않습니다.",
     "token": "토큰",
     "connectionString": "연결 문자열",
-    "connectionStringWithName": "연결 문자열 · {name}"
+    "connectionStringWithName": "연결 문자열 · {name}",
+    "kind": {
+      "label": "토큰 종류",
+      "shortLived": "단기 토큰",
+      "shortLivedHint": "연결 비밀번호이며 최대 24시간입니다.",
+      "pat": "개인 액세스 토큰",
+      "patHint": "에이전트와 도구에 쓰는 장기 토큰입니다."
+    },
+    "pat": {
+      "generateTitle": "개인 액세스 토큰 생성",
+      "generateDescription": "에이전트나 도구가 본인의 역할로 작업할 수 있게 하는 장기 토큰입니다. 자동으로 만료되며 언제든지 취소할 수 있습니다.",
+      "namePlaceholder": "예: 노트북의 코딩 에이전트",
+      "scopesLabel": "권한 범위",
+      "scopes": {
+        "mcp_read": "읽기 (데이터소스, 스키마 조회)",
+        "mcp_query": "쿼리 실행",
+        "mcp_approvals_write": "승인",
+        "mcp_datasources_write": "데이터소스",
+        "mcp_policies_write": "정책",
+        "mcp_identity_write": "사용자 및 그룹",
+        "mcp_tokens": "토큰"
+      },
+      "scopesRequired": "권한 범위를 하나 이상 선택하세요.",
+      "elevatedNote": "읽기와 쿼리 외의 권한 범위를 주면 에이전트가 토큰이 만료될 때까지 설정을 변경할 수 있습니다.",
+      "tailnetNote": "tailnet에 연결된 본인 기기에서만 동작합니다.",
+      "warning": "이 토큰을 가진 사람은 누구나 만료되거나 취소되기 전까지 본인(본인의 역할)으로 작업할 수 있습니다. 다시 표시되지 않습니다.",
+      "mcpUsage": "MCP 사용법",
+      "mcpUsageHint": "{url}에 요청할 때 이 헤더를 보내세요."
+    }
   },
   "rateResetDetail": {
     "title": "한도 초기화 요청 #{id}",

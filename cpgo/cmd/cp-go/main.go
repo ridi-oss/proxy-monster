@@ -36,6 +36,7 @@ import (
 	"github.com/ridi-oss/proxy-monster/cpgo/routes"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/oauth"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/oidc"
+	"github.com/ridi-oss/proxy-monster/cpgo/routes/tokens"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/workload"
 	"github.com/ridi-oss/proxy-monster/cpgo/session"
 	"github.com/ridi-oss/proxy-monster/cpgo/store"
@@ -57,6 +58,10 @@ type config struct {
 	GitHub         githubConfig   `embed:"" prefix:"github-"`
 	BridgePort     int            `env:"PM_CP_GO_GRPC_PORT" default:"0" help:"Loopback port the Kotlin control plane calls Go on; 0 picks a free one. Set it, and the child's PM_CP_GO_GRPC_ADDR, with PM_CP_ATTACH."`
 	InternalToken  string         `env:"PM_CP_INTERNAL_TOKEN" hidden:"" help:"Token cp-go and the Kotlin control plane share; generated per boot unless attaching."`
+
+	PATScopes       []string `env:"PM_PAT_SCOPES" name:"pat-scopes" sep:"," help:"Scopes a personal access token may carry, e.g. mcp:read,mcp:query. Empty offers no personal access tokens."`
+	PATMaxTTL       string   `env:"PM_PAT_MAX_TTL" name:"pat-max-ttl" default:"720h" help:"Longest lifetime of a personal access token: seconds, or h/m/s as in 720h; at least 60s."`
+	PATTailnetOwner bool     `env:"PM_PAT_TAILNET_OWNER" name:"pat-tailnet-owner" default:"true" negatable:"" help:"Accept a personal access token only from a tailnet device its owner owns. Takes effect only in tailnet mode."`
 
 	// The Kotlin child reads these too; kotlinEnv hands it the values parsed here.
 	DBURL      string `env:"PM_DB_URL" name:"db-url" default:"jdbc:postgresql://localhost:5432/proxymonster" group:"kotlin" help:"Control-plane store, as a JDBC URL."`
@@ -166,6 +171,24 @@ func sessionSettings(c config) (session.Settings, error) {
 	return s, nil
 }
 
+// patSettings fills the personal access token settings into s. PM_PAT_TAILNET_OWNER takes effect only in
+// tailnet mode: without it no requester is a tailnet device, so the check would refuse every token.
+func patSettings(c config, s *session.Settings) error {
+	scopes, err := session.ParsePATScopes(c.PATScopes)
+	if err != nil {
+		return err
+	}
+	ttl, err := session.ParseDuration(c.PATMaxTTL)
+	if err != nil {
+		return fmt.Errorf("PM_PAT_MAX_TTL: %w", err)
+	}
+	if ttl < 60 {
+		return fmt.Errorf("PM_PAT_MAX_TTL must be at least 60s, got %q", c.PATMaxTTL)
+	}
+	s.PATScopes, s.PATMaxTTL, s.PATTailnetOwner = scopes, ttl, c.PATTailnetOwner && c.Tailnet.Enabled()
+	return nil
+}
+
 // oidcSettings is the OIDC client Kotlin's Config reads, nil when OIDC login is off.
 func oidcSettings(c config) (*idp.Config, error) {
 	n, err := strconv.ParseInt(c.IdPRecheck, 10, 64)
@@ -215,6 +238,9 @@ func settle(c config) (config, error) {
 	}
 	var err error
 	if c.Session, err = sessionSettings(c); err != nil {
+		return c, err
+	}
+	if err = patSettings(c, &c.Session); err != nil {
 		return c, err
 	}
 	if c.OIDC, err = oidcSettings(c); err != nil {
@@ -326,7 +352,7 @@ func run(ctx context.Context, cfg config) int {
 		go oidc.Liveness{Pool: pool, Sessions: resolver, Kotlin: kotlin, Provider: login.Provider, Crypto: cfg.Crypto, Schema: cfg.Schema}.Run(ctx)
 	}
 	decider := authz.NewDecider(pool, cfg.Schema)
-	serve := func(edges front.TrustedEdges) http.Handler {
+	serve := func(edges front.TrustedEdges, owners tokens.Owners) http.Handler {
 		mux := http.NewServeMux()
 		routes.Register(mux, pool, api.Gate{
 			Sessions:  resolver,
@@ -335,7 +361,7 @@ func run(ctx context.Context, cfg config) int {
 			Authz:     decider,
 			Kotlin:    kotlin,
 		}, login, oauth.HTTPResolver{AllowSpecialUse: cfg.Session.AuthDebug}, ci)
-		h := front.Route(mux, front.NewHTTP(httpUpstream, edges))
+		h := tokens.MCP(front.Route(mux, front.NewHTTP(httpUpstream, edges)), pool, cfg.Session, edges, owners)
 		if cfg.Web != nil {
 			h = front.Split(h, front.NewHTTP(cfg.Web, edges))
 		}
@@ -343,7 +369,7 @@ func run(ctx context.Context, cfg config) int {
 	}
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.BindHost, strconv.Itoa(cfg.HTTPPort)),
-		Handler:           serve(front.ParseTrustedEdges(cfg.TrustedProxies)),
+		Handler:           serve(front.ParseTrustedEdges(cfg.TrustedProxies), nil),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	grpcSrv := front.NewGRPC(conn, grpc.UnaryInterceptor(grpcsvc.SecretToken(cfg.SecretToken)))
@@ -354,7 +380,8 @@ func run(ctx context.Context, cfg config) int {
 	httpSrvs := []httpServer{httpSrv}
 	if cfg.Tailnet.Enabled() {
 		// A tailnet client is never a trusted proxy: its own address is the requester, whatever it sends.
-		handler := serve(front.TrustedEdges{})
+		owners := new(tailnet.Owners)
+		handler := serve(front.TrustedEdges{}, owners)
 		// Bounded, and cut short if the child exits: a login can wait on approval forever.
 		joinCtx, cancelJoin := context.WithTimeout(ctx, cfg.StartTimeout)
 		go func() {
@@ -365,7 +392,7 @@ func run(ctx context.Context, cfg config) int {
 			}
 		}()
 		nodeName := cfg.Tailnet.NodeName(cfg.MCPResource)
-		host, closeNode, err := hostTailnet(joinCtx, ctx, cfg.Tailnet, nodeName, handler, served)
+		host, closeNode, err := hostTailnet(joinCtx, ctx, cfg.Tailnet, nodeName, handler, owners, served)
 		cancelJoin()
 		if err != nil {
 			slog.Error("cp-go: " + err.Error())
@@ -473,8 +500,8 @@ func startBridge(ctx context.Context, cfg config, token string, served chan<- er
 }
 
 // hostTailnet joins the tailnet and serves the console there, with the ACM certificate when one is set,
-// kept fresh daily.
-func hostTailnet(startCtx, ctx context.Context, c tailnet.Config, nodeName string, handler http.Handler, served chan<- error) (*tailnet.Host, func(), error) {
+// kept fresh daily. owners looks devices up through the joined node.
+func hostTailnet(startCtx, ctx context.Context, c tailnet.Config, nodeName string, handler http.Handler, owners *tailnet.Owners, served chan<- error) (*tailnet.Host, func(), error) {
 	var cert *tailnet.Cert
 	if c.CertARN != "" {
 		var err error
@@ -487,6 +514,7 @@ func hostTailnet(startCtx, ctx context.Context, c tailnet.Config, nodeName strin
 	if err != nil {
 		return nil, nil, err
 	}
+	owners.Set(ts)
 	host, err := tailnet.Serve(ts, st, c.Service, cert, handler, served)
 	if err != nil {
 		_ = ts.Close()

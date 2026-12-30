@@ -42,10 +42,11 @@ forward work. MySQL leads PostgreSQL in priority.
   read-only datasource discovery routes only. Make it a first-class client —
   either an OAuth bearer client of its own, or a reuse of the web session — so
   the whole API is reachable under one authentication model.
-- Headless token mint for CI: every `pmon` login goes through the browser device
-  flow, so an unattended runner has no non-interactive path. A
-  client-credentials grant or a pre-issued personal access token would cover it;
-  the console Tokens page is the one-shot workaround meanwhile.
+- Headless access beyond CI filing and MCP: a CI job exchanges its OIDC token to
+  file requests, and a personal access token covers MCP, but every `pmon` login
+  goes through the browser device flow. Next: let a PAT with a `wire` scope
+  authenticate the database wire, and add `pmon login --token`. A
+  console-generated wire token is the one-shot workaround meanwhile.
 - Device-login hardening: fold the approved-code consume and the token mint into
   one transaction (a crash between them strands the login with no credential, so
   the user must log in again); carry the console session's refresh token onto a

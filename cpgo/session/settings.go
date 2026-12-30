@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -34,6 +35,13 @@ type Settings struct {
 	MCPRefreshTTL int64
 	// OAuthDebugAutoConsent skips the consent page under PM_AUTH_DEBUG.
 	OAuthDebugAutoConsent bool
+
+	// PATScopes is the scopes a personal access token may carry here, sorted; empty offers no PATs.
+	PATScopes []string
+	// PATMaxTTL caps a personal access token's lifetime, in seconds.
+	PATMaxTTL int64
+	// PATTailnetOwner accepts a personal access token only from a tailnet device its owner owns.
+	PATTailnetOwner bool
 
 	AbsoluteSeconds, IdleSeconds, SlideSeconds   int64
 	IdleWarnLeadSeconds, AbsoluteWarnLeadSeconds int64
@@ -92,6 +100,23 @@ func MCPScopes() []string {
 		"mcp:approvals:write", "mcp:datasources:write", "mcp:identity:write", "mcp:policies:write",
 		"mcp:query", "mcp:read", "mcp:tokens",
 	}
+}
+
+// ParsePATScopes is PM_PAT_SCOPES, sorted and without duplicates: each entry one of MCPScopes, e.g. "mcp:read".
+func ParsePATScopes(raw []string) ([]string, error) {
+	var out []string
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		switch {
+		case s == "":
+		case !slices.Contains(MCPScopes(), s):
+			return nil, fmt.Errorf("PM_PAT_SCOPES: unknown scope %q (supported: %s)", s, strings.Join(MCPScopes(), ", "))
+		case !slices.Contains(out, s):
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // Issuer is this server's origin, the MCP resource without its /mcp path.

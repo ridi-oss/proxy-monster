@@ -66,7 +66,13 @@
     "h1": "1 hour",
     "h6": "6 hours",
     "h12": "12 hours",
-    "h24Max": "24 hours (max)"
+    "h24Max": "24 hours (max)",
+    "d1": "1 day",
+    "d7": "7 days",
+    "d30": "30 days",
+    "capDays": "{count, plural, one {# day} other {# days}} (max)",
+    "capHours": "{count, plural, one {# hour} other {# hours}} (max)",
+    "capMinutes": "{count, plural, one {# minute} other {# minutes}} (max)"
   },
   "relativeTime": {
     "justNow": "just now",
@@ -239,7 +245,35 @@
     "warning": "This is a connection password. Anyone with it can connect as you (with your roles) until it expires. It is never shown again.",
     "token": "Token",
     "connectionString": "Connection string",
-    "connectionStringWithName": "Connection string · {name}"
+    "connectionStringWithName": "Connection string · {name}",
+    "kind": {
+      "label": "Token type",
+      "shortLived": "Short-lived token",
+      "shortLivedHint": "A connection password, up to 24 hours.",
+      "pat": "Personal access token",
+      "patHint": "Longer-lived, for agents and tools."
+    },
+    "pat": {
+      "generateTitle": "Generate personal access token",
+      "generateDescription": "A longer-lived token that lets an agent or tool act with your roles. It expires automatically and you can revoke it at any time.",
+      "namePlaceholder": "e.g. Coding agent on laptop",
+      "scopesLabel": "Scopes",
+      "scopes": {
+        "mcp_read": "Read (list datasources, schemas)",
+        "mcp_query": "Run queries",
+        "mcp_approvals_write": "Approvals",
+        "mcp_datasources_write": "Datasources",
+        "mcp_policies_write": "Policies",
+        "mcp_identity_write": "Identity",
+        "mcp_tokens": "Tokens"
+      },
+      "scopesRequired": "Select at least one scope.",
+      "elevatedNote": "Scopes beyond read and query let an agent change things for as long as the token lives.",
+      "tailnetNote": "It works only from your own devices on the tailnet.",
+      "warning": "Anyone with this token can act as you (with your roles) until it expires or you revoke it. It is never shown again.",
+      "mcpUsage": "MCP usage",
+      "mcpUsageHint": "Send this header with requests to {url}."
+    }
   },
   "rateResetDetail": {
     "title": "Rate reset request #{id}",

@@ -10,6 +10,64 @@ import (
 	"time"
 )
 
+const livePAT = `-- name: LivePAT :one
+SELECT t.id, t.principal, t.scope, t.expires_at FROM proxy_token t
+WHERE t.token_hash = $1 AND t.kind = 'PAT' AND t.revoked_at IS NULL AND t.expires_at > now()
+  AND NOT EXISTS (SELECT 1 FROM app_user u WHERE u.principal = t.principal AND NOT u.active)
+`
+
+type LivePATRow struct {
+	ID        int64
+	Principal string
+	Scope     *string
+	ExpiresAt time.Time
+}
+
+// A live PAT of an active principal, by its secret's hash.
+func (q *Queries) LivePAT(ctx context.Context, tokenHash string) (LivePATRow, error) {
+	row := q.db.QueryRow(ctx, livePAT, tokenHash)
+	var i LivePATRow
+	err := row.Scan(
+		&i.ID,
+		&i.Principal,
+		&i.Scope,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const mintPAT = `-- name: MintPAT :one
+INSERT INTO proxy_token (token_hash, kind, principal, roles, name, scope, expires_at)
+VALUES ($1, 'PAT', $2, '[]'::jsonb, $3, $4,
+        now() + ($5::bigint * interval '1 second')) RETURNING id, expires_at
+`
+
+type MintPATParams struct {
+	TokenHash string
+	Principal string
+	Name      *string
+	Scope     *string
+	Ttl       int64
+}
+
+type MintPATRow struct {
+	ID        int64
+	ExpiresAt time.Time
+}
+
+func (q *Queries) MintPAT(ctx context.Context, arg MintPATParams) (MintPATRow, error) {
+	row := q.db.QueryRow(ctx, mintPAT,
+		arg.TokenHash,
+		arg.Principal,
+		arg.Name,
+		arg.Scope,
+		arg.Ttl,
+	)
+	var i MintPATRow
+	err := row.Scan(&i.ID, &i.ExpiresAt)
+	return i, err
+}
+
 const mintToken = `-- name: MintToken :one
 INSERT INTO proxy_token (token_hash, kind, principal, roles, name, expires_at)
 VALUES ($1, $2, $3, '[]'::jsonb, $4, now() + ($5::bigint * interval '1 second')) RETURNING id, expires_at
@@ -58,8 +116,17 @@ func (q *Queries) RevokeWireToken(ctx context.Context, arg RevokeWireTokenParams
 	return result.RowsAffected(), nil
 }
 
+const touchToken = `-- name: TouchToken :exec
+UPDATE proxy_token SET last_used_at = now() WHERE id = $1
+`
+
+func (q *Queries) TouchToken(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, touchToken, id)
+	return err
+}
+
 const wireToken = `-- name: WireToken :one
-SELECT id, kind, principal, name, created_at, expires_at, revoked_at, last_used_at FROM proxy_token WHERE id = $1
+SELECT id, kind, principal, name, scope, created_at, expires_at, revoked_at, last_used_at FROM proxy_token WHERE id = $1
 `
 
 type WireTokenRow struct {
@@ -67,6 +134,7 @@ type WireTokenRow struct {
 	Kind       string
 	Principal  string
 	Name       *string
+	Scope      *string
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
 	RevokedAt  *time.Time
@@ -81,6 +149,7 @@ func (q *Queries) WireToken(ctx context.Context, id int64) (WireTokenRow, error)
 		&i.Kind,
 		&i.Principal,
 		&i.Name,
+		&i.Scope,
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.RevokedAt,
@@ -90,8 +159,8 @@ func (q *Queries) WireToken(ctx context.Context, id int64) (WireTokenRow, error)
 }
 
 const wireTokens = `-- name: WireTokens :many
-SELECT id, kind, principal, name, created_at, expires_at, revoked_at, last_used_at FROM proxy_token
-WHERE principal = $1 AND kind IN ('SESSION', 'USER') ORDER BY created_at DESC
+SELECT id, kind, principal, name, scope, created_at, expires_at, revoked_at, last_used_at FROM proxy_token
+WHERE principal = $1 AND kind IN ('SESSION', 'USER', 'PAT') ORDER BY created_at DESC
 `
 
 type WireTokensRow struct {
@@ -99,6 +168,7 @@ type WireTokensRow struct {
 	Kind       string
 	Principal  string
 	Name       *string
+	Scope      *string
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
 	RevokedAt  *time.Time
@@ -119,6 +189,7 @@ func (q *Queries) WireTokens(ctx context.Context, principal string) ([]WireToken
 			&i.Kind,
 			&i.Principal,
 			&i.Name,
+			&i.Scope,
 			&i.CreatedAt,
 			&i.ExpiresAt,
 			&i.RevokedAt,

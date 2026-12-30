@@ -107,6 +107,13 @@ func (f *fakeBackend) MCPToken(_ context.Context, req MCPTokenRequest) (MCPToken
 	return MCPToken{URL: "https://pm.example/mcp", Token: "pma_" + req.Server, ExpiresAt: "2026-07-26T00:10:00Z"}, nil
 }
 
+func (f *fakeBackend) SetPAT(_ context.Context, req SetPATRequest) (SetPATResult, error) {
+	if err := ValidPAT(req.Token); err != nil {
+		return SetPATResult{}, err
+	}
+	return SetPATResult{Server: req.Server}, nil
+}
+
 func (f *fakeBackend) Shutdown() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -370,6 +377,25 @@ func TestMCPTokenRelaysTheDaemonsAnswer(t *testing.T) {
 	}
 }
 
+func TestSetPATRelaysTheDaemonsAnswer(t *testing.T) {
+	c := serve(t, newFakeBackend())
+	if res, err := c.SetPAT(context.Background(), SetPATRequest{Server: "hr", Token: "pmp_secret"}); err != nil || res.Server != "hr" {
+		t.Fatalf("SetPAT = %+v, %v", res, err)
+	}
+	_, err := c.SetPAT(context.Background(), SetPATRequest{Server: "hr", Token: "pma_secret"})
+	if err == nil || strings.Contains(err.Error(), "pma_secret") {
+		t.Errorf("SetPAT of a non-PAT = %v, want it refused without echoing it", err)
+	}
+}
+
+func TestValidPAT(t *testing.T) {
+	for token, ok := range map[string]bool{"pmp_abc": true, "pma_abc": false, "": false, "pmp_": false, "pmp_a b": false, "pmp_a\npmp_b": false} {
+		if err := ValidPAT(token); (err == nil) != ok {
+			t.Errorf("ValidPAT(%q) = %v, want ok=%v", token, err, ok)
+		}
+	}
+}
+
 // TestMutationsRejectGET is a small hardening check: the control socket can start a login, so a route that
 // mutates must not be reachable by a bare GET.
 func TestMutationsRejectGET(t *testing.T) {
@@ -377,7 +403,7 @@ func TestMutationsRejectGET(t *testing.T) {
 	sock, _ := state.SocketPath()
 	client := unixHTTPClient(sock)
 
-	for _, path := range []string{PathLogin, PathLogout, PathServerSet, PathServerUnset, PathReload, PathShutdown, PathMCPToken} {
+	for _, path := range []string{PathLogin, PathLogout, PathServerSet, PathServerUnset, PathServerPAT, PathReload, PathShutdown, PathMCPToken} {
 		resp, err := client.Get("http://pmon" + path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)

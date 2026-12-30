@@ -177,11 +177,31 @@ func TestLoggedInRequiresTokenAndControlPlane(t *testing.T) {
 		{"no token", Server{ControlPlane: "http://cp", Principal: "you@example.com"}, false},
 		{"no control plane", Server{Token: "tok"}, false},
 		{"empty", Server{}, false},
+		{"only a PAT", Server{ControlPlane: "http://cp", PAT: "pmp_x"}, false},
 	}
 	for _, tc := range tests {
 		if got := tc.cfg.LoggedIn(); got != tc.want {
 			t.Errorf("%s: LoggedIn() = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestPATPersistsAndClearLoginDropsIt(t *testing.T) {
+	isolate(t)
+	if err := Update(func(c *Config) error {
+		c.Servers["hr"] = &Server{ControlPlane: "http://cp", PAT: "pmp_x", Ports: map[string]int{"acme": 6100}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load()
+	if err != nil || c.Servers["hr"].PAT != "pmp_x" || c.Clone().Servers["hr"].PAT != "pmp_x" {
+		t.Fatalf("loaded = %+v, %v; want the PAT back", c.Servers["hr"], err)
+	}
+	srv := c.Servers["hr"]
+	srv.ClearLogin()
+	if srv.PAT != "" || srv.ControlPlane != "http://cp" || srv.Ports["acme"] != 6100 {
+		t.Errorf("after ClearLogin = %+v, want the PAT gone and the URL and ports kept", srv)
 	}
 }
 

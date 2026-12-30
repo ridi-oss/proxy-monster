@@ -315,6 +315,17 @@ func (c *Client) RenameServer(ctx context.Context, req RenameServerRequest) (Ren
 	return res, json.NewDecoder(resp.Body).Decode(&res)
 }
 
+// SetPAT stores a personal access token on a server.
+func (c *Client) SetPAT(ctx context.Context, req SetPATRequest) (SetPATResult, error) {
+	var res SetPATResult
+	resp, err := c.do(ctx, http.MethodPost, PathServerPAT, req)
+	if err != nil {
+		return res, err
+	}
+	defer resp.Body.Close()
+	return res, json.NewDecoder(resp.Body).Decode(&res)
+}
+
 // UnsetServer logs a server out and deletes it.
 func (c *Client) UnsetServer(ctx context.Context, req UnsetServerRequest) ([]string, error) {
 	resp, err := c.do(ctx, http.MethodPost, PathServerUnset, req)

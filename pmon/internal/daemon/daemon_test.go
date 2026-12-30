@@ -65,8 +65,9 @@ func freeTCPPort(t *testing.T) int {
 type fakeCP struct {
 	*httptest.Server
 	datasources []driver.Endpoint
-	// mcpRefused makes the MCP token exchange answer 401, as for an ended login.
+	// mcpRefused makes the MCP token exchange answer 401, as for an ended login; mcpFails makes it answer 500.
 	mcpRefused atomic.Bool
+	mcpFails   atomic.Bool
 	// logouts counts server-side logouts with this login's renewal token; logoutFails makes them answer 500.
 	logouts     atomic.Int32
 	logoutFails atomic.Bool
@@ -108,6 +109,10 @@ func newFakeCPAs(t *testing.T, principal, token string, datasources []driver.End
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case "/auth/session/mcp-token":
+			if cp.mcpFails.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			if cp.mcpRefused.Load() || r.Header.Get("Authorization") != "Bearer pmr_"+token {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -228,6 +233,126 @@ func TestMCPTokenComesFromTheLogin(t *testing.T) {
 	if _, err := d.MCPToken(ctx, control.MCPTokenRequest{Server: "hr"}); err == nil || !strings.Contains(err.Error(), "not logged in") {
 		t.Errorf("MCPToken after logout = %v, want not logged in", err)
 	}
+}
+
+func TestMCPTokenFallsBackToThePAT(t *testing.T) {
+	isolate(t)
+	cp := newFakeCP(t, nil)
+	d := New("test", providers.Builtins())
+	defer d.closeAllListeners()
+	ctx := context.Background()
+	if _, err := d.SetPAT(ctx, control.SetPATRequest{Server: "hr", Token: "pmp_secret"}); err == nil || !strings.Contains(err.Error(), "pmon login --token --url") {
+		t.Errorf("SetPAT to an unknown server = %v, want how to set it", err)
+	}
+	if res, err := d.SetPAT(ctx, control.SetPATRequest{Server: "hr", ControlPlane: cp.URL, Token: "pma_secret"}); err == nil {
+		t.Errorf("SetPAT of a non-PAT = %+v, want it refused", res)
+	}
+	res, err := d.SetPAT(ctx, control.SetPATRequest{Server: "hr", ControlPlane: cp.URL, Token: "pmp_secret"})
+	if err != nil || res.Server != "hr" {
+		t.Fatalf("SetPAT = %+v, %v", res, err)
+	}
+	srv := d.Status().Server("hr")
+	if srv == nil || !srv.PAT || srv.LoggedIn || d.Status().LoggedIn {
+		t.Fatalf("status with only a PAT = %+v, want the PAT reported and no login", srv)
+	}
+	if raw, _ := json.Marshal(d.Status()); strings.Contains(string(raw), "pmp_secret") {
+		t.Errorf("status carries the PAT itself: %s", raw)
+	}
+
+	tok, err := d.MCPToken(ctx, control.MCPTokenRequest{Server: "hr"})
+	expiry, _ := time.Parse(time.RFC3339, tok.ExpiresAt)
+	if err != nil || tok.Token != "pmp_secret" || !tok.PAT || tok.URL != cp.URL+"/mcp" ||
+		time.Until(expiry) < 58*time.Second || time.Until(expiry) > time.Minute {
+		t.Fatalf("MCPToken with only a PAT = %+v, %v; want the PAT, re-asked within the minute", tok, err)
+	}
+
+	loginTo(t, d, "hr", "")
+	if !d.Status().Server("hr").PAT {
+		t.Error("a device login dropped the PAT")
+	}
+	if tok, err := d.MCPToken(ctx, control.MCPTokenRequest{Server: "hr"}); err != nil || tok.Token != "pma_pmk_tok" || tok.PAT {
+		t.Errorf("MCPToken with a live login = %+v, %v; want the login's token", tok, err)
+	}
+	cp.mcpRefused.Store(true)
+	if tok, err := d.MCPToken(ctx, control.MCPTokenRequest{Server: "hr"}); err != nil || tok.Token != "pmp_secret" {
+		t.Errorf("MCPToken after the login ended = %+v, %v; want the PAT", tok, err)
+	}
+	cp.mcpRefused.Store(false)
+	cp.mcpFails.Store(true)
+	if tok, err := d.MCPToken(ctx, control.MCPTokenRequest{Server: "hr"}); err == nil {
+		t.Errorf("MCPToken with the exchange failing = %+v; want the error, not the PAT", tok)
+	}
+	cp.mcpFails.Store(false)
+	cp.Close()
+	if tok, err := d.MCPToken(ctx, control.MCPTokenRequest{Server: "hr"}); err == nil || tok.Token != "" {
+		t.Errorf("MCPToken with the control plane unreachable = %+v, %v; want the error, not the PAT", tok, err)
+	}
+}
+
+// SetPAT sets the URL, then stores the token; a URL change in between must not get the token.
+func TestStorePATRefusesAServerMovedMeanwhile(t *testing.T) {
+	moved := &state.Server{ID: "id-1", ControlPlane: "https://elsewhere.example"}
+	c := &state.Config{Servers: map[string]*state.Server{"hr": moved}}
+	seen := &state.Server{ID: "id-1", ControlPlane: "https://elsewhere.example"}
+	if err := storePAT("hr", seen, "https://pm.example", "pmp_secret")(c); err == nil || moved.PAT != "" {
+		t.Errorf("storePAT onto a server moved off its URL = %v, PAT %q; want it refused", err, moved.PAT)
+	}
+	if err := storePAT("hr", seen, "https://elsewhere.example", "pmp_secret")(c); err != nil || moved.PAT != "pmp_secret" {
+		t.Errorf("storePAT onto the server at its URL = %v, PAT %q; want it stored", err, moved.PAT)
+	}
+}
+
+// A PAT belongs to the control plane it was created on, so whatever ends the server's login drops it too.
+func TestLogoutUnsetAndMoveDropThePAT(t *testing.T) {
+	isolate(t)
+	cp := newFakeCP(t, nil)
+	d := New("test", providers.Builtins())
+	defer d.closeAllListeners()
+	ctx := context.Background()
+	setPAT := func() {
+		t.Helper()
+		if _, err := d.SetPAT(ctx, control.SetPATRequest{Server: "hr", ControlPlane: cp.URL, Token: "pmp_secret"}); err != nil {
+			t.Fatalf("SetPAT: %v", err)
+		}
+	}
+	dropped := func(what string) {
+		t.Helper()
+		onDisk, err := state.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if srv := onDisk.Servers["hr"]; srv != nil && srv.PAT != "" {
+			t.Errorf("PAT on disk after %s", what)
+		}
+		if srv := d.Status().Server("hr"); srv != nil && srv.PAT {
+			t.Errorf("status reports a PAT after %s", what)
+		}
+	}
+
+	setPAT()
+	if _, err := d.Logout(control.LogoutRequest{Server: "hr"}); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	dropped("logout")
+	if _, err := d.MCPToken(ctx, control.MCPTokenRequest{Server: "hr"}); err == nil || !strings.Contains(err.Error(), "`pmon login --token hr`") {
+		t.Errorf("MCPToken with neither = %v, want both ways in", err)
+	}
+
+	setPAT()
+	res, err := d.SetServer(control.SetServerRequest{Name: "hr", ControlPlane: "https://elsewhere.example"})
+	if err != nil || !res.LoggedOut {
+		t.Errorf("moving a server with a PAT = %+v, %v; want it reported logged out", res, err)
+	}
+	dropped("a URL change")
+
+	setPAT()
+	if _, err := d.UnsetServer(control.UnsetServerRequest{Name: "hr"}); err != nil {
+		t.Fatalf("UnsetServer: %v", err)
+	}
+	if _, err := d.SetServer(control.SetServerRequest{Name: "hr", ControlPlane: cp.URL}); err != nil {
+		t.Fatalf("SetServer: %v", err)
+	}
+	dropped("unset and set again")
 }
 
 func TestLogoutEndsTheLoginOnTheServer(t *testing.T) {

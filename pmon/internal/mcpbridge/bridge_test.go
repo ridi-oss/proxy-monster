@@ -170,6 +170,61 @@ func TestRemintsOnceOn401(t *testing.T) {
 	}
 }
 
+// A 401 means the token is dead, so the hint says how to replace it; a 403 means it is not good for this, so
+// the server's own code says why.
+func TestARefusedTokenReportsItsOwnHint(t *testing.T) {
+	const hint = "the personal access token for \"hr\" was refused — run `pmon login --token hr`"
+	for status, want := range map[int]string{
+		http.StatusUnauthorized: hint,
+		http.StatusForbidden:    `HTTP 403: {"code":"token.pat_not_for_mcp"}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"code":"token.pat_not_for_mcp"}`))
+		}))
+		pat := func(context.Context) (Token, error) {
+			return Token{URL: srv.URL + "/mcp", Value: "pmp_x", ExpiresAt: time.Now().Add(time.Hour), Refused: hint}, nil
+		}
+		msgs := run(t, &Bridge{Tokens: pat}, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"+`{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
+		srv.Close()
+		if len(msgs) != 1 || !strings.Contains(fmt.Sprint(msgs[0]["error"]), want) {
+			t.Errorf("HTTP %d to a PAT = %v, want one JSON-RPC error carrying %q", status, msgs, want)
+		}
+	}
+}
+
+// The daemon may hold a different token by now (a new login, a replaced PAT), so a 403 to a PAT asks again.
+func TestRemintsOnceOn403ToAPAT(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-2" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"token.pat_device_not_owned"}`))
+			return
+		}
+		var msg map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		jsonReply(w, map[string]any{"jsonrpc": "2.0", "id": msg["id"], "result": map[string]any{}})
+	}))
+	defer srv.Close()
+	src := &tokens{url: srv.URL + "/mcp", ttl: time.Hour}
+	pat := func(ctx context.Context) (Token, error) {
+		tok, err := src.source(ctx)
+		tok.Refused = "refused"
+		return tok, err
+	}
+
+	msgs := run(t, &Bridge{Tokens: pat}, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
+	if src.minted() != 2 || len(msgs) != 1 || msgs[0]["result"] == nil {
+		t.Errorf("relay after a 403 to a PAT = %v with %d mints, want the answer to a fresh token", msgs, src.minted())
+	}
+
+	before := src.minted()
+	msgs = run(t, &Bridge{Tokens: src.source}, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n")
+	if got := src.minted() - before; got != 1 || len(msgs) != 1 || !strings.Contains(fmt.Sprint(msgs[0]["error"]), "HTTP 403") {
+		t.Errorf("relay after a 403 to a login token = %v with %d mints, want the 403 reported without a retry", msgs, got)
+	}
+}
+
 func TestRemintsAnExpiringToken(t *testing.T) {
 	f := &fakeMCP{live: map[string]bool{"tok-1": true, "tok-2": true, "tok-3": true}, handlers: map[string]func(http.ResponseWriter, map[string]any){
 		"ping": func(w http.ResponseWriter, msg map[string]any) {

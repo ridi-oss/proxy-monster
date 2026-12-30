@@ -64,7 +64,13 @@ func (statusCmd) Run() error {
 		}
 		if !srv.LoggedIn {
 			fmt.Printf("login:     not logged in (run `%s`)\n", loginHint(srv.Name, srv.Default))
+			if srv.PAT {
+				fmt.Printf("pat:       set — `%s` works through it; databases need a login\n", mcpHint(srv.Name, srv.Default))
+			}
 			continue
+		}
+		if srv.PAT {
+			fmt.Println("pat:       set — `" + mcpHint(srv.Name, srv.Default) + "` falls back to it when the login ends")
 		}
 		fmt.Printf("principal: %s\n", srv.Principal)
 		fmt.Printf("token:     %s\n", expiryLine(srv.ExpiresAt))

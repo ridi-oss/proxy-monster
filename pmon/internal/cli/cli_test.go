@@ -222,9 +222,6 @@ func TestPeerCommandsWorkWhenTheDaemonIsDown(t *testing.T) {
 	if out := e.mustRun(t, "stop"); !strings.Contains(out, "not running") {
 		t.Errorf("stop with no daemon = %q, want it to report nothing was running", out)
 	}
-	if out := e.mustRun(t, "logout"); !strings.Contains(out, "not running") {
-		t.Errorf("logout with no daemon = %q, want it to report nothing was running", out)
-	}
 	// show cannot succeed, but it must explain what to do.
 	out, err := e.run("show", "acme-mysql")
 	if err == nil {
@@ -232,6 +229,10 @@ func TestPeerCommandsWorkWhenTheDaemonIsDown(t *testing.T) {
 	}
 	if !strings.Contains(out, "pmon login") {
 		t.Errorf("show with no daemon = %q, want it to point at `pmon login`", out)
+	}
+	// logout starts the daemon, which alone clears stored credentials.
+	if out := e.mustRun(t, "logout"); !strings.Contains(out, "nothing to log out of") {
+		t.Errorf("logout with no daemon and no login = %q, want it to report nothing to log out of", out)
 	}
 }
 

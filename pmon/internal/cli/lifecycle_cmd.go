@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -94,7 +95,8 @@ func (c *restartCmd) Run() error {
 	return nil
 }
 
-// logoutCmd clears a server's credentials and closes its brokers, leaving the daemon up.
+// logoutCmd clears a server's credentials and closes its brokers, leaving the daemon up. It starts the daemon
+// if none is running, since only the daemon clears what is stored.
 type logoutCmd struct {
 	Server string `arg:"" optional:"" help:"Server to log out of (default: the default server)."`
 	All    bool   `help:"Log out of every server."`
@@ -104,9 +106,12 @@ type logoutCmd struct {
 func (c *logoutCmd) Run() error {
 	ctx := context.Background()
 	client, err := control.Connect(ctx)
+	started := errors.Is(err, control.ErrDaemonNotRunning)
+	if started {
+		client, err = control.EnsureDaemon(ctx)
+	}
 	if err != nil {
-		fmt.Println("the daemon is not running — nothing to log out of")
-		return nil
+		return err
 	}
 	s, err := client.Status(ctx)
 	if err != nil {
@@ -114,6 +119,10 @@ func (c *logoutCmd) Run() error {
 	}
 	if err := requireCurrentDaemon(s); err != nil {
 		return err
+	}
+	if started && !holdsCredentials(s, c.All, cmp.Or(c.Server, s.DefaultServer)) {
+		fmt.Println("not logged in — nothing to log out of")
+		return nil
 	}
 	conns, server := s.TotalLiveConns(), c.Server
 	if !c.All {
@@ -132,11 +141,25 @@ func (c *logoutCmd) Run() error {
 	}
 	warnNotEnded(notEnded...)
 	if c.All {
+		for _, srv := range s.Servers {
+			warnPATForgotten(s, srv.Name)
+		}
 		fmt.Println("logged out of every server — the brokers are closed and the daemon is idle")
 	} else {
+		warnPATForgotten(s, server)
 		fmt.Printf("logged out of %q — its brokers are closed\n", server)
 	}
 	return nil
+}
+
+// holdsCredentials reports whether server, or with all any server, has a login or a personal access token.
+func holdsCredentials(s *control.Status, all bool, server string) bool {
+	for _, srv := range s.Servers {
+		if (all || srv.Name == server) && (srv.LoggedIn || srv.PAT) {
+			return true
+		}
+	}
+	return false
 }
 
 // loginLine summarizes which servers are logged in, for start/restart.

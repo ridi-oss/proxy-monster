@@ -612,7 +612,7 @@ export interface QueryHistoryEntry {
 
 // ---- Wire tokens (DESIGN.md — expiring-only) --------------------------------
 
-/** A wire token's metadata (never the secret). `kind`: SESSION (daemon) | USER (generated). */
+/** A wire token's metadata (never the secret). `kind`: SESSION (daemon) | USER (generated) | PAT. */
 export interface WireTokenInfo {
   id: number;
   kind: string;
@@ -622,6 +622,7 @@ export interface WireTokenInfo {
   expiresAt: string; // always set — tokens are expiring-only
   revokedAt?: string | null;
   lastUsedAt?: string | null;
+  scopes?: string[]; // PAT only
 }
 
 /** Returned exactly once at generation — the only time the plaintext token is shown. */
@@ -631,12 +632,25 @@ export interface IssuedToken {
   kind: string;
   name?: string | null;
   expiresAt: string;
+  scopes?: string[]; // PAT only
 }
 
-/** Generate a managed (USER) token: optional name + TTL in seconds (clamped server-side). */
+/** Generate a token: optional name + TTL in seconds (clamped server-side). `kind` defaults to USER. */
 export interface CreateTokenInput {
   name?: string | null;
   ttlSeconds?: number;
+  kind?: 'USER' | 'PAT';
+  scopes?: string[]; // PAT only
+}
+
+/** What the server allows for personal access tokens. `scopes` is empty when they are off. */
+export interface TokenSettings {
+  pat: {
+    scopes: string[];
+    maxTtlSeconds: number;
+    /** A PAT works only from a tailnet device owned by the PAT's owner. */
+    tailnetOwner: boolean;
+  };
 }
 
 /**

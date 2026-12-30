@@ -203,10 +203,13 @@ function TokenTable({
                     <span className={cn('text-sm', !token.name && 'text-muted-foreground italic')}>
                       {token.name || (token.kind === 'SESSION' ? t('name.daemonSession') : t('name.unnamed'))}
                     </span>
+                    {token.scopes && (
+                      <span className="text-muted-foreground block font-mono text-xs">{token.scopes.join(', ')}</span>
+                    )}
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline" className="text-[10px]">
-                      {token.kind === 'SESSION' ? t('kind.broker') : t('kind.connect')}
+                      {t(token.kind === 'SESSION' ? 'kind.broker' : token.kind === 'PAT' ? 'kind.pat' : 'kind.connect')}
                     </Badge>
                   </TableCell>
                   <TableCell>

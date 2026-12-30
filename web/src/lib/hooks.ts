@@ -32,6 +32,7 @@ import {
   getRoles,
   getTableDetail,
   getTokens,
+  getTokenSettings,
   getUsers,
 } from './api/client';
 
@@ -57,6 +58,7 @@ const KEYS = {
   maskFns: 'mask-fns',
   queryHistory: 'query-history',
   tokens: 'tokens',
+  tokenSettings: 'token-settings',
   mcpConnect: 'mcp-connect',
   roleAssignments: 'role-assignments',
   cedarPolicies: 'cedar-policies',
@@ -168,6 +170,10 @@ export function useMcpConnect() {
 
 export function useTokens(opts?: SWRConfiguration) {
   return useSWR(KEYS.tokens, getTokens, opts);
+}
+
+export function useTokenSettings() {
+  return useSWR(KEYS.tokenSettings, getTokenSettings);
 }
 
 export function useRoleAssignments() {

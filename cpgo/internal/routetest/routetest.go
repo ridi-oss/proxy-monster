@@ -17,6 +17,7 @@ import (
 	"github.com/ridi-oss/proxy-monster/cpgo/routes"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/oauth"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/oidc"
+	"github.com/ridi-oss/proxy-monster/cpgo/routes/tokens"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/workload"
 	"github.com/ridi-oss/proxy-monster/cpgo/session"
 )
@@ -25,7 +26,9 @@ type Env struct {
 	St        dbtest.Store
 	Srv       *httptest.Server
 	Forwarded []string
-	Authz     fakeAuthz
+	// ForwardedAuth is each forwarded request's Authorization header.
+	ForwardedAuth []string
+	Authz         fakeAuthz
 }
 
 // fakeAuthz allows what allow lists and records every decision asked for.
@@ -163,6 +166,7 @@ func SetupConfig(t *testing.T, c Config) *Env {
 	}
 	forward := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.Forwarded = append(e.Forwarded, r.Method+" "+r.URL.Path)
+		e.ForwardedAuth = append(e.ForwardedAuth, r.Header.Get("Authorization"))
 		w.WriteHeader(http.StatusTeapot)
 	})
 	settings := dbtest.Settings()
@@ -177,14 +181,15 @@ func SetupConfig(t *testing.T, c Config) *Env {
 		clients = oauth.HTTPResolver{AllowSpecialUse: settings.AuthDebug}
 	}
 	mux := http.NewServeMux()
+	edges := front.ParseTrustedEdges(c.Edges)
 	routes.Register(mux, e.St.Pool, api.Gate{
 		Sessions:  session.NewResolver(e.St.Pool, settings),
-		Edges:     front.ParseTrustedEdges(c.Edges),
+		Edges:     edges,
 		AuthDebug: settings.AuthDebug,
 		Authz:     decider,
 		Kotlin:    &e.Authz,
 	}, c.Login, clients, c.Workload)
-	e.Srv = httptest.NewServer(front.Route(mux, forward))
+	e.Srv = httptest.NewServer(tokens.MCP(front.Route(mux, forward), e.St.Pool, settings, edges))
 	t.Cleanup(e.Srv.Close)
 	return e
 }

@@ -36,6 +36,7 @@ import (
 	"github.com/ridi-oss/proxy-monster/cpgo/routes"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/oauth"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/oidc"
+	"github.com/ridi-oss/proxy-monster/cpgo/routes/tokens"
 	"github.com/ridi-oss/proxy-monster/cpgo/routes/workload"
 	"github.com/ridi-oss/proxy-monster/cpgo/session"
 	"github.com/ridi-oss/proxy-monster/cpgo/store"
@@ -358,7 +359,7 @@ func run(ctx context.Context, cfg config) int {
 			Authz:     decider,
 			Kotlin:    kotlin,
 		}, login, oauth.HTTPResolver{AllowSpecialUse: cfg.Session.AuthDebug}, ci)
-		h := front.Route(mux, front.NewHTTP(httpUpstream, edges))
+		h := tokens.MCP(front.Route(mux, front.NewHTTP(httpUpstream, edges)), pool, cfg.Session, edges)
 		if cfg.Web != nil {
 			h = front.Split(h, front.NewHTTP(cfg.Web, edges))
 		}

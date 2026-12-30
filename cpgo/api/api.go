@@ -116,6 +116,7 @@ var (
 	CodePATDisabled           = Code{"token.pat_disabled", http.StatusForbidden}
 	CodePATScopesRequired     = Code{"token.pat_scopes_required", http.StatusBadRequest}
 	CodePATScopeNotAllowed    = Code{"token.pat_scope_not_allowed", http.StatusBadRequest}
+	CodePATNotForMCP          = Code{"token.pat_not_for_mcp", http.StatusForbidden}
 )
 
 // WriteError writes an ApiError; kv is its params as alternating keys and values, kept in that order.
@@ -209,7 +210,7 @@ func (g Gate) RequireAPIOrBearer(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		principal := ""
-		if token, ok := bearer(r); ok {
+		if token, ok := Bearer(r); ok {
 			if principal, err = g.Sessions.WirePrincipal(r.Context(), token); err != nil {
 				slog.Error("api: resolving wire token", "err", err)
 				WriteError(w, CodeFallback)
@@ -234,7 +235,8 @@ func (g Gate) sessionCaller(r *http.Request, s *session.Web) caller {
 	return caller{s.Principal, ip}
 }
 
-func bearer(r *http.Request) (string, bool) {
+// Bearer is the request's Authorization bearer token, if it has one.
+func Bearer(r *http.Request) (string, bool) {
 	h := r.Header.Get("Authorization")
 	if len(h) < 7 || !strings.EqualFold(h[:7], "Bearer ") {
 		return "", false

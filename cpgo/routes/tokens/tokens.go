@@ -1,5 +1,5 @@
-// Package tokens serves the token routes: the daemon's SESSION token, and the USER tokens and personal
-// access tokens (PATs) a person generates, lists and revokes.
+// Package tokens serves the token routes: the daemon's SESSION token, the USER tokens and personal access
+// tokens (PATs) a person generates, lists and revokes, and the swap of a PAT at /mcp.
 package tokens
 
 import (

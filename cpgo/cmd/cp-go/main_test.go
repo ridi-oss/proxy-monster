@@ -153,6 +153,11 @@ func TestRunForwardsToChildOnLoopback(t *testing.T) {
 	if resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/query-history", cfg.HTTPPort)); err != nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("Go route without a session: %v %v", resp, err)
 	}
+	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/mcp", cfg.HTTPPort), nil)
+	req.Header.Set("Authorization", "Bearer pmp_unknown")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != `Bearer error="invalid_token"` {
+		t.Fatalf("/mcp with an unknown personal access token: %v %v", resp, err)
+	}
 
 	cc, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", cfg.GRPCPort), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {

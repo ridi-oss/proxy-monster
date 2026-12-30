@@ -593,7 +593,7 @@ func TestNativeInvokeOptionalAttributesNeedGuards(t *testing.T) {
 	}
 }
 
-// Missing, invalid, expired, revoked, and deprovisioned tokens are unauthenticated; task tokens are not wire credentials.
+// Missing, invalid, expired, revoked, and deprovisioned tokens and PATs are unauthenticated; task tokens are not wire credentials.
 func TestAuthorizeRequestCredentials(t *testing.T) {
 	f := newFixture(t)
 	f.datasource("reports", "mysql", "app")
@@ -604,6 +604,9 @@ func TestAuthorizeRequestCredentials(t *testing.T) {
 	f.exec(`INSERT INTO app_user (principal, active) VALUES ('gone', true)`)
 	gone := f.token("USER", "gone")
 	f.exec(`UPDATE app_user SET active = false WHERE principal = 'gone'`)
+	pat := "pmp_live"
+	f.exec(`INSERT INTO proxy_token (token_hash, kind, principal, scope, expires_at)
+		VALUES ($1, 'PAT', 'alice', 'mcp:query mcp:read', now() + interval '1 hour')`, tokenHash(pat))
 	for _, tc := range []struct {
 		name, token, msg string
 	}{
@@ -615,6 +618,7 @@ func TestAuthorizeRequestCredentials(t *testing.T) {
 		{"editor token", f.token("EDITOR", "alice", "reader"), wireOnly},
 		{"approver token", f.token("APPROVER_EXEC", "alice", "reader"), wireOnly},
 		{"editor token without roles", f.token("EDITOR", "alice"), wireOnly},
+		{"personal access token", pat, badCredential},
 	} {
 		_, err := f.authorize(on(catalogOp(ref("def", "app", "")), tc.token, "reports", ""))
 		wantStatus(t, tc.name, err, codes.Unauthenticated, tc.msg)

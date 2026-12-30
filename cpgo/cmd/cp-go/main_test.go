@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -244,7 +245,7 @@ func TestTheChildGetsEverySharedSettingGoParsed(t *testing.T) {
 		SessionWindowSeconds: 3 * 3600, AbsoluteSeconds: 4 * 3600, IdleSeconds: 600, SlideSeconds: 60,
 		IdleWarnLeadSeconds: 30, AbsoluteWarnLeadSeconds: 120, HeartbeatSeconds: 45,
 	}
-	if s != wantSession {
+	if !reflect.DeepEqual(s, wantSession) {
 		t.Errorf("session settings %+v, want %+v", s, wantSession)
 	}
 	o, err := oidcSettings(cfg)
@@ -318,6 +319,46 @@ func TestSettleDefaultsTheCIAudienceToTheOrigin(t *testing.T) {
 	}
 	if want := []workload.Issuer{{Name: "github", URL: "https://ci.example.com", Audience: "https://pm.example.com:8443"}}; !slices.Equal(cfg.CI, want) {
 		t.Errorf("issuers %+v, want %+v", cfg.CI, want)
+	}
+}
+
+func TestParsePATSettings(t *testing.T) {
+	cfg, err := settle(parseConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := cfg.Session; s.PATScopes != nil || s.PATMaxTTL != 30*24*3600 {
+		t.Errorf("defaults: scopes %v, max ttl %d", s.PATScopes, s.PATMaxTTL)
+	}
+
+	t.Setenv("PM_PAT_SCOPES", " mcp:read,,mcp:query,mcp:read")
+	t.Setenv("PM_PAT_MAX_TTL", "1h30m")
+	if cfg, err = settle(parseConfig(t)); err != nil {
+		t.Fatal(err)
+	}
+	if s := cfg.Session; !slices.Equal(s.PATScopes, []string{"mcp:query", "mcp:read"}) || s.PATMaxTTL != 5400 {
+		t.Errorf("from env: scopes %v, max ttl %d", s.PATScopes, s.PATMaxTTL)
+	}
+}
+
+func TestParseRefusesBadPATSettings(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--pat-scopes=mcp:read,mcp:tokens", "--pat-max-ttl=60"}, ""},
+		{[]string{"--pat-scopes=wire"}, `PM_PAT_SCOPES: unknown scope "wire"`},
+		{[]string{"--pat-scopes=mcp:read,mcp:admin"}, `PM_PAT_SCOPES: unknown scope "mcp:admin"`},
+		{[]string{"--pat-max-ttl=59s"}, "PM_PAT_MAX_TTL must be at least 60s"},
+		{[]string{"--pat-max-ttl=soon"}, "PM_PAT_MAX_TTL: invalid duration"},
+	} {
+		_, err := settle(parseConfig(t, tc.args...))
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%v: %v", tc.args, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%v: got %v, want %q", tc.args, err, tc.want)
+		}
 	}
 }
 

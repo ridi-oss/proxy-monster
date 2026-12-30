@@ -58,6 +58,9 @@ type config struct {
 	BridgePort     int            `env:"PM_CP_GO_GRPC_PORT" default:"0" help:"Loopback port the Kotlin control plane calls Go on; 0 picks a free one. Set it, and the child's PM_CP_GO_GRPC_ADDR, with PM_CP_ATTACH."`
 	InternalToken  string         `env:"PM_CP_INTERNAL_TOKEN" hidden:"" help:"Token cp-go and the Kotlin control plane share; generated per boot unless attaching."`
 
+	PATScopes []string `env:"PM_PAT_SCOPES" name:"pat-scopes" sep:"," help:"Scopes a personal access token may carry, e.g. mcp:read,mcp:query. Empty offers no personal access tokens."`
+	PATMaxTTL string   `env:"PM_PAT_MAX_TTL" name:"pat-max-ttl" default:"720h" help:"Longest lifetime of a personal access token: seconds, or h/m/s as in 720h; at least 60s."`
+
 	// The Kotlin child reads these too; kotlinEnv hands it the values parsed here.
 	DBURL      string `env:"PM_DB_URL" name:"db-url" default:"jdbc:postgresql://localhost:5432/proxymonster" group:"kotlin" help:"Control-plane store, as a JDBC URL."`
 	DBUser     string `env:"PM_DB_USER" default:"proxymonster" group:"kotlin" help:"Control-plane store user."`
@@ -166,6 +169,23 @@ func sessionSettings(c config) (session.Settings, error) {
 	return s, nil
 }
 
+// patSettings fills the personal access token settings into s.
+func patSettings(c config, s *session.Settings) error {
+	scopes, err := session.ParsePATScopes(c.PATScopes)
+	if err != nil {
+		return err
+	}
+	ttl, err := session.ParseDuration(c.PATMaxTTL)
+	if err != nil {
+		return fmt.Errorf("PM_PAT_MAX_TTL: %w", err)
+	}
+	if ttl < 60 {
+		return fmt.Errorf("PM_PAT_MAX_TTL must be at least 60s, got %q", c.PATMaxTTL)
+	}
+	s.PATScopes, s.PATMaxTTL = scopes, ttl
+	return nil
+}
+
 // oidcSettings is the OIDC client Kotlin's Config reads, nil when OIDC login is off.
 func oidcSettings(c config) (*idp.Config, error) {
 	n, err := strconv.ParseInt(c.IdPRecheck, 10, 64)
@@ -215,6 +235,9 @@ func settle(c config) (config, error) {
 	}
 	var err error
 	if c.Session, err = sessionSettings(c); err != nil {
+		return c, err
+	}
+	if err = patSettings(c, &c.Session); err != nil {
 		return c, err
 	}
 	if c.OIDC, err = oidcSettings(c); err != nil {

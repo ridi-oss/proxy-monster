@@ -35,7 +35,7 @@ import javax.sql.DataSource
  */
 enum class TokenKind {
     SESSION,        // daemon-held short-lived session (`pm login`)
-    USER,           // generated PAT, pasted / injected by the user
+    USER,           // generated token, pasted / injected by the user
     EDITOR,         // stateful editor session
     APPROVER_EXEC,  // approver running an approved query under role R
     WORKLOAD,       // CI OIDC exchange; HTTP bearer only, never a wire credential
